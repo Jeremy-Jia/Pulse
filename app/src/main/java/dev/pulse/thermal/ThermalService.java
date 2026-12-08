@@ -34,7 +34,7 @@ public final class ThermalService extends Service implements ThermalHub.Listener
             hub.apply(p);
         } else {
             requested=true;
-            Policy p=Policy.load(this); if(p.unlimited && p.resume) bootWaitUntil=SystemClock.elapsedRealtime()+150000;
+            Policy p=Policy.load(this); if(p.unlimited && p.resume) bootWaitUntil=SystemClock.elapsedRealtime()+(p.profile.runtimeMount?300000:150000);
             hub.sync();
         }
         return START_STICKY;
@@ -52,10 +52,14 @@ public final class ThermalService extends Service implements ThermalHub.Listener
             getSystemService(NotificationManager.class).notify(ID,notification(!hub.statusKnown?"状态待确认 · 正在重新读取 Root 守护":s.restoring()?"正在恢复原厂配置":s.reason()));
             return;
         }
+        if(s.bootPending()) {
+            getSystemService(NotificationManager.class).notify(ID,notification(s.reason()));
+            return;
+        }
         if(hub.statusKnown) postTransition(s);
         if(s.active()) {
             bootWaitUntil=0;
-            getSystemService(NotificationManager.class).notify(ID,notification((s.thermalPaused()?"降温等待 · ":s.paused()?"等待普通场景 · ":s.cooling()?"温度调节 "+s.n("cooling_percent")+"% · ":"")+"电池 "+s.temperature("battery_dc",10)+"  ·  机身 "+s.temperature("body_mc",1000)+"  ·  "+s.countdown()));
+            getSystemService(NotificationManager.class).notify(ID,notification((s.thermalPaused()?"降温等待 · ":s.paused()?"等待普通场景 · ":s.cooling()?"温度调节 "+s.n("cooling_percent")+"% · ":s.bootResumed()?"已开机恢复 · ":"")+"电池 "+s.temperature("battery_dc",10)+"  ·  机身 "+s.temperature("body_mc",1000)+"  ·  "+s.countdown()));
         }
         else if(requested && hub.statusKnown && !hub.busy && (s.s("reason").equals("MANUAL") || SystemClock.elapsedRealtime()>=bootWaitUntil)) { stopForeground(STOP_FOREGROUND_REMOVE); stopSelf(); }
     }

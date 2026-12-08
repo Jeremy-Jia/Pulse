@@ -1,5 +1,5 @@
 #!/system/bin/sh
-# Pulse 1.9.1: detached guards, process identity and monotonic heartbeats.
+# Pulse thermal controller with detached guards and KernelSU boot recovery.
 # Run explicitly with /system/bin/sh; do not depend on a root manager's ash mode.
 umask 077
 B=/data/adb/pulse-thermal
@@ -19,6 +19,7 @@ DEVICE=$(getprop ro.product.device)
 RUNTIME_MOUNT=0; GROUPS='0 6'; FACTORY0=3532800; FACTORY6=4320000
 if [ "$DEVICE" = hongkong ]; then
   RUNTIME_MOUNT=1; GROUPS='0 3 6'; FACTORY0=3744000; FACTORY3=4032000; FACTORY6=5011200
+  HOOK=/data/adb/boot-completed.d/70-pulse-thermal.sh
   ORIGINAL=89b19321791814e190ffa93ac5accb34f45bf21e2e673a678d7857ef24e3d7f6
   ORIGINAL_CIPHER=32e541070eb50a82911c4c4bcdde8f665dc8ea70756467fc11b6d0736ffd561a
   BINARY=292b6416c32d84e752a1f451ed008f43f24942951c1b77a6ae85819383a13814
@@ -29,6 +30,49 @@ upnow() { read -r now rest < /proc/uptime; now=${now%%.*}; }
 error() { echo "ERROR $*"; exit 1; }
 event() { echo "$(date -u +%Y-%m-%dT%H:%M:%SZ) $*" >> "$D/events.txt"; }
 phase() { echo "$1" > "$D/phase.new"; mv "$D/phase.new" "$D/phase"; }
+remove_hook() { rm -f "$HOOK"; }
+ksu_boot_available() {
+  [ -x /data/adb/ksud ] && [ -x /data/adb/ksu/bin/busybox ] &&
+    [ -x /system/bin/nsenter ] && [ -x /system/bin/flock ]
+}
+install_hook() {
+  mkdir -p "${HOOK%/*}" || return 1
+  local tmp
+  tmp=$(mktemp "${HOOK%/*}/.pulse-XXXXXX") || return 1
+  if [ "$RUNTIME_MOUNT" = 1 ]; then
+    printf '#!/system/bin/sh\nunset ASH_STANDALONE\nexec /system/bin/nsenter -t 1 -m -- /system/bin/sh %s boot >> %s/boot.log 2>&1\n' "$SELF" "$B" > "$tmp"
+  else
+    printf '#!/system/bin/sh\n/system/bin/sh %s boot >> %s/boot.log 2>&1\n' "$SELF" "$B" > "$tmp"
+  fi && chmod 700 "$tmp" && mv "$tmp" "$HOOK" && return 0
+  rm -f "$tmp"
+  return 1
+}
+lock_transition() {
+  [ "$RUNTIME_MOUNT" = 1 ] && [ -x /system/bin/flock ] || return 0
+  # Android mksh sets close-on-exec on high descriptors opened by exec.
+  exec 8>"$B/boot-transition.lock" && /system/bin/flock -x 8 8>&8
+}
+runtime_last_boot() {
+  [ "$RUNTIME_MOUNT" = 1 ] && [ -s "$D/boot.id" ] &&
+    [ "$(cat "$D/boot.id")" != "$(cat /proc/sys/kernel/random/boot_id)" ]
+}
+runtime_resume_candidate() {
+  [ "$resume_boot" = 1 ] && [ "$duration" = 0 ] &&
+    [ "$(cat "$D/phase" 2>/dev/null)" = active ] && [ ! -e "$D/stop.requested" ]
+}
+retire_previous_boot() {
+  upnow
+  echo "$now" > "$D/stop.uptime"
+  echo "$1" > "$D/reason"
+  phase restored
+  event "$1"
+}
+frequency_tables() {
+  for group in $GROUPS; do
+    cat "/sys/devices/system/cpu/cpufreq/policy$group/scaling_available_frequencies" || return 1
+  done
+  cat "$P6/scaling_boost_frequencies"
+}
 body_feedback() { case "$body_mode" in regulate|performance) return 0;; *) return 1;; esac; }
 guard_phase() { case "$1" in active|starting|paused|thermal_paused|thermal_pausing) return 0;; *) return 1;; esac; }
 birth() { awk '{print $22}' "/proc/$1/stat" 2>/dev/null; }
@@ -104,7 +148,6 @@ select_session() {
     *) error INVALID_AUTO_RESUME;; esac
   [ "$duration" -le 86400 ] || error INVALID_DURATION
   [ "$resume_boot" = 0 ] || { [ "$resume_boot" = 1 ] && [ "$duration" = 0 ]; } || error INVALID_RESUME
-  [ "$RUNTIME_MOUNT" = 0 ] || [ "$resume_boot" = 0 ] || error TEMP_ROOT_BOOT_RESUME_UNAVAILABLE
   case "$trial_hash:$trial_cipher_hash" in *[!a-f0-9:]*) error INVALID_HASH;; esac
   [ "${#trial_hash}" = 64 ] && [ "${#trial_cipher_hash}" = 64 ] || error INVALID_HASH
   case "$mode" in fullmax|plus25|boost|custom) :;; *) error INVALID_MODE;; esac
@@ -402,6 +445,8 @@ restore() {
   why=$1
   echo "$why" > "$D/stop.requested"
   [ "$(cat "$D/phase" 2>/dev/null)" = restored ] && return 0
+  # The previous kernel's bind mount and frequency votes are already gone.
+  if runtime_last_boot; then retire_previous_boot "$why"; remove_hook; return 0; fi
   if ! mkdir "$D/restore.lock" 2>/dev/null; then
     owner=''; owner_birth=''; read -r owner owner_birth < "$D/restore.lock/pid" 2>/dev/null
     if number "$owner" && kill -0 "$owner" 2>/dev/null && [ "$(birth "$owner")" = "$owner_birth" ]; then
@@ -433,7 +478,7 @@ restore() {
     [ "$release_result" = 0 ] || { phase recovery_failed; return 1; }
     upnow; echo "$now" > "$D/stop.uptime"
     echo FIRMWARE_CHANGED > "$D/reason"; phase restored; event 'FIRMWARE_CHANGED: old profile retired'
-    rm -f "$HOOK" "$D/restore.lock/pid"; rmdir "$D/restore.lock" 2>/dev/null
+    remove_hook; rm -f "$D/restore.lock/pid"; rmdir "$D/restore.lock" 2>/dev/null
     stop_peer watch; stop_peer sentry
     return 0
   fi
@@ -481,7 +526,7 @@ restore() {
   if [ "$result" = 0 ]; then
     upnow; echo "$now" > "$D/stop.uptime"
     echo "$why" > "$D/reason"; phase restored; event "RESTORED $why"
-    rm -f "$HOOK"
+    remove_hook
     stop_peer watch
     stop_peer sentry
     case "$why" in BATTERY_LIMIT|CPU_LIMIT) emit_notice STOPPED;; esac
@@ -489,16 +534,51 @@ restore() {
   rm -f "$D/restore.lock/pid"; rmdir "$D/restore.lock" 2>/dev/null
   return "$result"
 }
+runtime_boot() {
+  [ "$(getprop sys.boot_completed)" = 1 ] || error BOOT_NOT_READY
+  lock_transition || error BOOT_LOCK_FAILED
+  [ -s "$B/current" ] || return 0
+  read -r previous < "$B/current"; select_session "$previous"
+  runtime_last_boot || return 0
+  [ "$(cat "$D/phase")" != restored ] || { remove_hook; return 0; }
+  if ! runtime_resume_candidate; then retire_previous_boot REBOOT_RECOVERY; remove_hook; return 0; fi
+  local old_dir=$D next next_dir tables
+  if ! cmd package list packages --user 0 --uid "$owner_uid" | cut -d ' ' -f 1 | grep -qx 'package:dev.pulse.monitor'; then
+    retire_previous_boot APP_REMOVED; remove_hook; return 0
+  fi
+  for tick in $(seq 1 15); do
+    [ "$(getprop init.svc.mi_thermald)" = running ] && [ "$(getprop init.svc.vendor.thermal-hal)" = running ] && break
+    sleep 1
+  done
+  tables=$(frequency_tables) || tables=''
+  if [ -z "$tables" ] || [ "$tables" != "$(cat "$D/frequency.tables" 2>/dev/null)" ]; then
+    retire_previous_boot FIRMWARE_CHANGED; remove_hook; error CPU_TABLE_CHANGED
+  fi
+  # The new session records current driver limits and starts fresh guards.
+  next=$(date +%s%N)
+  number "$next" || error BAD_SESSION
+  next_dir=$B/sessions/$next
+  mkdir "$next_dir" && cp "$D/policy.env" "$D/original.bin" "$D/trial.bin" "$next_dir/" &&
+    echo "$previous" > "$next_dir/boot.parent" || error BOOT_PREPARE_FAILED
+  retire_previous_boot REBOOT_RECOVERY
+  if /system/bin/sh "$SELF" start "$next" boot; then return 0; fi
+  if [ "$(cat "$B/current")" = "$previous" ]; then
+    echo BOOT_RECHECK_FAILED > "$old_dir/reason"
+    remove_hook
+  fi
+  return 1
+}
 snapshot() (
   state=$(cat "$D/phase" 2>/dev/null); [ -n "$state" ] || state=idle
   recorded_state=$state
+  [ -z "$1" ] || state=$1
   started=0; read -r started < "$D/start.uptime" 2>/dev/null
   upnow
   watch_alive=0; sentry_alive=0
   peer_healthy watch && watch_alive=1
   peer_healthy sentry && sentry_alive=1
   if guard_phase "$state" && ! starting_grace && { [ "$watch_alive" != 1 ] || [ "$sentry_alive" != 1 ]; }; then state=unprotected; fi
-  [ "$state" != restored ] || read -r now < "$D/stop.uptime" 2>/dev/null
+  if [ "$state" = restored ] && [ -s "$D/stop.uptime" ]; then read -r now < "$D/stop.uptime"; fi
   elapsed=$((now-started)); [ "$elapsed" -ge 0 ] || elapsed=0
   remaining=-1; [ "$duration" = 0 ] || remaining=$((duration-elapsed))
   echo "state=$state"; echo "session=$ID"; echo "mode=$mode"
@@ -518,7 +598,8 @@ snapshot() (
   notice_seq=0; notice_kind=''; [ ! -f "$D/notice" ] || read -r notice_seq notice_kind < "$D/notice"
   echo "thermal_auto_resume=$thermal_auto_resume"; echo "battery_resume=$battery_resume"; echo "cpu_resume=$cpu_resume"
   echo "notice_seq=$notice_seq"; echo "notice_kind=$notice_kind"; echo "resume_count=$(cat "$D/resume.count" 2>/dev/null)"
-  if [ "$state" = unprotected ]; then echo reason=GUARD_UNHEALTHY; else echo "reason=$(cat "$D/reason" 2>/dev/null)"; fi
+  if [ "$state" = unprotected ]; then echo reason=GUARD_UNHEALTHY; else echo "reason=${2:-$(cat "$D/reason" 2>/dev/null)}"; fi
+  [ ! -s "$D/boot.parent" ] || echo "boot_parent=$(cat "$D/boot.parent")"
   echo "current_ua=$current"; echo "voltage_uv=$voltage"
 )
 command=$1
@@ -527,8 +608,13 @@ case "$command" in
     discover; readings
     if [ -f "$B/current" ]; then
       read -r id < "$B/current"; select_session "$id"
-      if [ "$RUNTIME_MOUNT" = 1 ] && [ "$(cat "$D/boot.id" 2>/dev/null)" != "$(cat /proc/sys/kernel/random/boot_id)" ]; then
-        [ -n "$(mount_id)" ] || { echo REBOOT_RECOVERY > "$D/reason"; phase restored; }
+      if runtime_last_boot && [ "$(cat "$D/phase" 2>/dev/null)" != restored ]; then
+        upnow
+        if runtime_resume_candidate && [ -x "$HOOK" ] && [ "$now" -lt 300 ]; then
+          snapshot boot_pending BOOT_PENDING
+        elif runtime_resume_candidate; then snapshot restored BOOT_HOOK_MISSED
+        else snapshot restored REBOOT_RECOVERY; fi
+        exit 0
       fi
       # UI polling may repair an orphan, but never silently restart a dead
       # experiment. A read-only status still reports the actual unhealthy state.
@@ -552,12 +638,13 @@ case "$command" in
     if [ -f "$D/telemetry.1.csv" ]; then cat "$D/telemetry.1.csv"; sed '1d' "$D/telemetry.csv"; elif [ -f "$D/telemetry.csv" ]; then cat "$D/telemetry.csv"; fi
     exit 0;;
   boot)
+    if [ "$RUNTIME_MOUNT" = 1 ]; then runtime_boot; exit $?; fi
     [ -f "$B/current" ] || exit 0
     read -r id < "$B/current"; select_session "$id"
     read -r saved_boot < "$D/boot.id"; read -r current_boot < /proc/sys/kernel/random/boot_id
     [ "$saved_boot" != "$current_boot" ] || exit 0
     state=$(cat "$D/phase" 2>/dev/null)
-    [ "$state" != restored ] || { rm -f "$HOOK"; exit 0; }
+    [ "$state" != restored ] || { remove_hook; exit 0; }
     want_resume=$resume_boot
     rm -f "$D/restore.lock/pid"; rmdir "$D/restore.lock" 2>/dev/null
     for tick in $(seq 1 60); do [ "$(getprop init.svc.mi_thermald)" = running ] && break; sleep 1; done
@@ -569,10 +656,38 @@ case "$command" in
       /system/bin/sh "$SELF" start "$id" resume || exit 1
     fi
     exit 0;;
+  stop)
+    lock_transition || error BOOT_LOCK_FAILED
+    [ -s "$B/current" ] || exit 0
+    read -r id < "$B/current"; select_session "$id"
+    restore MANUAL
+    exit $?;;
+  set-resume)
+    new_resume=$2
+    case "$new_resume" in 0|1) :;; *) error INVALID_RESUME;; esac
+    lock_transition || error BOOT_LOCK_FAILED
+    [ -s "$B/current" ] || { echo 'OK SAVED'; exit 0; }
+    read -r id < "$B/current"; select_session "$id"
+    if runtime_last_boot; then
+      if [ "$new_resume" = 0 ]; then restore MANUAL && remove_hook || exit 1; echo 'OK UPDATED'; else echo 'OK SAVED'; fi
+      exit 0
+    fi
+    state=$(cat "$D/phase" 2>/dev/null)
+    case "$state" in active|paused|thermal_paused|thermal_pausing) :;; *) echo 'OK SAVED'; exit 0;; esac
+    [ "$duration" = 0 ] && [ ! -e "$D/stop.requested" ] || { echo 'OK SAVED'; exit 0; }
+    if [ "$new_resume" = 1 ] || [ "$RUNTIME_MOUNT" = 0 ]; then
+      [ "$RUNTIME_MOUNT" = 0 ] || ksu_boot_available || error KSU_BOOT_UNAVAILABLE
+      install_hook || error BOOT_RECOVERY_FAILED
+    fi
+    sed "s/^resume_boot=.*/resume_boot=$new_resume/" "$D/policy.env" > "$D/policy.new" &&
+      mv "$D/policy.new" "$D/policy.env" || error BOOT_RECOVERY_FAILED
+    # Xiaomi 15 still needs the hook to restore its persistent override.
+    if [ "$RUNTIME_MOUNT" = 1 ] && [ "$new_resume" = 0 ]; then remove_hook || error BOOT_RECOVERY_FAILED; fi
+    echo 'OK UPDATED'; exit 0;;
 esac
 select_session "$2"
 case "$command" in
-  restore) restore "${3:-MANUAL}"; exit $?;;
+  restore) lock_transition || error BOOT_LOCK_FAILED; restore "${3:-MANUAL}"; exit $?;;
   sentry)
     detach_guard || error GUARD_DETACH_FAILED
     read -r start < "$D/start.uptime"
@@ -651,7 +766,7 @@ case "$command" in
       tick=$((tick+1)); sleep 1
     done
     exit;;
-  start) :;;
+  start) [ "$3" = boot ] || lock_transition || error BOOT_LOCK_FAILED;;
   *) error BAD_COMMAND;;
 esac
 
@@ -684,7 +799,21 @@ within_limits || error "PREFLIGHT_$reason"
 if [ -f "$B/current" ]; then
   read -r previous < "$B/current"
   old_state=$(cat "$B/sessions/$previous/phase" 2>/dev/null)
+  if [ "$RUNTIME_MOUNT" = 1 ] && [ "$old_state" != restored ] &&
+      [ -s "$B/sessions/$previous/boot.id" ] &&
+      [ "$(cat "$B/sessions/$previous/boot.id")" != "$(cat /proc/sys/kernel/random/boot_id)" ]; then
+    # A manual start supersedes an old boot request. Retire metadata only.
+    echo MANUAL > "$B/sessions/$previous/stop.requested"
+    echo REBOOT_RECOVERY > "$B/sessions/$previous/reason"
+    echo restored > "$B/sessions/$previous/phase"
+    remove_hook
+    old_state=restored
+  fi
   case "$old_state" in active|paused|thermal_paused|thermal_pausing|starting|restoring|recovery_failed) error SESSION_ALREADY_ACTIVE;; esac
+fi
+if [ "$RUNTIME_MOUNT" = 1 ]; then
+  frequency_tables > "$D/frequency.tables" || error CPU_TABLE_CHANGED
+  if [ "$resume_boot" = 1 ]; then ksu_boot_available || error KSU_BOOT_UNAVAILABLE; fi
 fi
 [ ! -f "$D/ready" ] || [ "$3" = resume ] || error SESSION_ALREADY_USED
 rm -f "$D/ready" "$D/stop.requested" "$D/notice" "$D/resume.count" "$D/watch.pid" "$D/sentry.pid" "$D/watch.birth" "$D/sentry.birth" "$D/watch.beat" "$D/sentry.beat"
@@ -701,15 +830,11 @@ upnow; echo "$now" > "$D/start.uptime"
 cat /proc/sys/kernel/random/boot_id > "$D/boot.id"
 echo "$ID" > "$B/current.new"; mv "$B/current.new" "$B/current"
 echo NONE > "$D/reason"; phase starting
-if [ "$RUNTIME_MOUNT" = 0 ]; then
-  mkdir -p /data/adb/service.d || error BOOT_RECOVERY_FAILED
-  printf '#!/system/bin/sh\n/system/bin/sh /data/adb/pulse-thermal/runner.sh boot >> /data/adb/pulse-thermal/boot.log 2>&1\n' > "$HOOK"
-  chmod 700 "$HOOK" || error BOOT_RECOVERY_FAILED
-fi
 trap '[ -f "$D/ready" ] || restore ACTIVATION_FAILED' EXIT
 trap 'exit 130' HUP INT TERM
-nohup setsid /system/bin/sh "$SELF" watch "$ID" > "$D/watch.log" 2>&1 </dev/null &
-nohup setsid /system/bin/sh "$SELF" sentry "$ID" > "$D/sentry.log" 2>&1 </dev/null &
+if [ "$RUNTIME_MOUNT" = 0 ] || [ "$resume_boot" = 1 ]; then install_hook || error BOOT_RECOVERY_FAILED; fi
+nohup setsid /system/bin/sh "$SELF" watch "$ID" > "$D/watch.log" 2>&1 </dev/null 8>&- &
+nohup setsid /system/bin/sh "$SELF" sentry "$ID" > "$D/sentry.log" 2>&1 </dev/null 8>&- &
 guards_ready=0
 for guard_tick in $(seq 1 5); do
   upnow

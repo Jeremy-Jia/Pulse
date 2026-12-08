@@ -4,6 +4,10 @@
 
 > Local-first performance telemetry and native benchmarking for Android, with standalone, ADB shell and Root access modes.
 
+## 1.9.2 小米 18 Pro 开机继续
+
+持续温控可在已授权的 KernelSU 环境下开启「重启后继续」。开机完成后重新校验设备和温度，再用上次保存的 CPU/GPU 设置创建新会话。首次启用需在应用内确认，切回定时模式或恢复原厂会撤销安排。[温控说明](docs/THERMAL.md#小米-18-pro-的开机继续)
+
 ## 1.9.1：频率恢复与温控后台修复
 
 能效扫描改用可单独读取的 Qualcomm QoS 请求，结束后恢复原始请求，不再将系统临时有效上限写回 `scaling_max_freq`。正常退出、强制终止、其他限频变化均有实机回归。温控双守护脱离应用会话与 cgroup，状态核验 PID、进程启动时间和单调时钟心跳；退出应用后继续控制，返回后读取真实状态。守护失效会恢复原厂，Root 读取失败显示“正在核对状态”，不再展示缓存的运行状态。兼容旧的持续会话升级，保留原设置。详见 [1.9.1 验证记录](docs/verification/research-1.9.1/REPORT.md)。
@@ -36,7 +40,7 @@ CPU 频率扫描在系统当前允许范围内临时设置五档上限，记录�
 
 ## 1.5：小米 15 / 18 Pro CPU 温控策略
 
-从首页「温控」进入。支持全频、0–100% 阶梯增强、逐档自定义、温度停止线、定时恢复、持续运行、通知恢复和 CSV。需要 Root，只对匹配的小米 15 / dada 与小米 18 Pro / hongkong 固件开放写入。15 保留两组曲线与开机继续；18 增加三组曲线，临时挂载重启即失效。持续模式遇到其他系统配置时暂停，普通配置返回后继续；回到界面会重新读取真实状态。Root 进度和错误在全部子页可见。
+从首页「温控」进入。支持全频、0–100% 阶梯增强、逐档自定义、温度停止线、定时恢复、持续运行、通知恢复和 CSV。需要 Root，只对匹配的小米 15 / dada 与小米 18 Pro / hongkong 固件开放写入。15 有两组 CPU 曲线，18 Pro 有三组 CPU 曲线及独立 GPU 选项。持续模式遇到其他系统配置时暂停，普通配置返回后继续。返回界面会重新读取真实状态。
 
 原有普通权限/ADB 监测、悬浮窗、小部件、CoreMark、Dhrystone、Whetstone、PMU 与自定义 ELF 功能保留。详见 [温控说明](docs/THERMAL.md) 和 [1.5 验证记录](docs/verification/thermal-1.5.0/REPORT.md)。以下为 1.4 历史界面：
 
@@ -47,7 +51,7 @@ CPU 频率扫描在系统当前允许范围内临时设置五档上限，记录�
 
 ## 下载
 
-**最新版：[下载 Pulse 1.9.1 ARM64 APK](releases/Pulse-1.9.1-arm64.apk)**
+**[下载已发布的 Pulse 1.9.1 ARM64 APK](releases/Pulse-1.9.1-arm64.apk)**
 
 版本 `1.9.1`，versionCode `12`，ARM64，最低 Android 8.0（API 26）。同一包支持普通权限、ADB shell 和 Root。已在 hongkong OS4.0.24.0 / Android 17 临时 KernelSU 上覆盖安装验证。1.8 通过独立保护暂停、系统通知、同一会话自动恢复，以及等待降温期间手动停止、计时结束和守护异常取消恢复的实机测试；52°C 调节和 75/42°C 恢复边界另有测试记录。1.6 已验证 18 的 26 档 GPU 配置及 GPU 关闭时的旧版 CPU 字节一致性。15 保持原有 CPU 方案，本次未连接 15 做硬件测试；此前真机证据见 [1.4 验证记录](docs/verification/thermal-1.4.0/REPORT.md)。
 
@@ -59,7 +63,7 @@ APK SHA-256（全部安装包的校验值见 [SHA256SUMS](releases/SHA256SUMS)�
 
 1.5 与 Windows 1.4 使用相同调试签名，可保留数据覆盖升级；与早期 Mac 1.3 签名不同。请勿用卸载绕过签名检查。签名与构建方式见 [构建文档](docs/BUILD.md) 和 [安装签名说明](docs/NON_ROOT.md#安装签名)。
 
-当前源码为 `1.9.1`（versionCode `12`），最新包继续使用同一 Mac 开发证书，可直接覆盖已迁移到 Mac 签名的 1.5.1，不卸载、不清数据。签名历史：本机构建的 1.5.1 APK 使用 Mac 开发证书 `540e097b…`，与手机上的 Windows 1.5.0 证书 `64233655…` 不同，不能直接覆盖安装；本次已在 hongkong 上通过备份、卸载、重装与数据恢复完成迁移，后续更新必须使用同一 Mac keystore。悬浮窗配色验证见 [1.5.1 验证记录](docs/verification/ui-1.5.1/REPORT.md)。
+已发布的 1.9.1 使用 Mac 开发证书 `540e097b…`。从该签名版本覆盖升级时需要沿用同一 Mac keystore。Windows 旧版 1.5.0 的开发证书为 `64233655…`。悬浮窗配色验证见 [1.5.1 验证记录](docs/verification/ui-1.5.1/REPORT.md)。
 
 1.3.0 的构建、颜色配置、透明度、无边框和设置保留验证见 [外观验证报告](docs/verification/ui-1.3.0/REPORT.txt)。[Pulse 1.3.0 APK](releases/Pulse-1.3.0-arm64.apk) 与 [Pulse 1.0.0 APK](releases/Pulse-1.0.0.apk) 保留为历史版本。
 

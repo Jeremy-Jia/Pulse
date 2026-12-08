@@ -15,6 +15,7 @@ public final class RootEngine {
     private ConfigCodec codec;
     ThermalProfile profile;
     volatile boolean rootGranted=false;
+    volatile boolean bootResumeAvailable=false;
     private File stage;
     RootEngine(Context c) { context=c.getApplicationContext(); }
     static String q(String s) { return "'"+s.replace("'","'\\''")+"'"; }
@@ -35,6 +36,7 @@ public final class RootEngine {
         return text;
     }
     void connect() throws Exception {
+        bootResumeAvailable=false;
         if(!root("id -u").trim().equals("0")) throw new IllegalStateException("需要 Root 权限");
         rootGranted=true;
         profile=ThermalProfile.forDevice(root("getprop ro.product.device").trim());
@@ -70,22 +72,31 @@ public final class RootEngine {
         // files (not possibly edited UI preferences). Timed/thermal-paused
         // sessions end safely rather than acquiring a fresh timer on upgrade.
         String migrationId=Long.toString(System.currentTimeMillis());
+        String retireLegacyBoot=profile.runtimeMount ?
+            "if [ -s $d/boot.id ] && [ \"$(cat $d/boot.id)\" != \"$(cat /proc/sys/kernel/random/boot_id)\" ] && grep -qx resume_boot=0 $d/policy.env; then "+
+            "echo REBOOT_RECOVERY > $d/reason && echo restored > $d/phase.new && mv $d/phase.new $d/phase; exit $?; fi; " : "";
         String migration=root("if [ -f "+BASE+"/current ] && [ -f "+RUNNER+" ] && [ \"$(sha256sum "+RUNNER+" | cut -d ' ' -f 1)\" != "+q(scriptSha)+" ]; then " +
             "id=$(cat "+BASE+"/current); case \"$id\" in ''|*[!0-9]*) exit 1;; esac; d="+BASE+"/sessions/$id; state=$(cat $d/phase); " +
             "case \"$state\" in active|paused|thermal_paused|thermal_pausing|starting|restoring|recovery_failed) " +
+            retireLegacyBoot+
             "resume=0; case \"$state\" in active|paused) grep -qx duration=0 $d/policy.env && resume=1;; esac; " +
             "/system/bin/sh "+RUNNER+" restore \"$id\" CONTROLLER_UPDATE || exit 1; " +
             "if [ \"$resume\" = 1 ]; then n="+BASE+"/sessions/"+migrationId+"; mkdir $n && cp $d/policy.env $d/original.bin $d/trial.bin $n/ || exit 1; echo MIGRATE; fi;; esac; fi");
         root("mkdir -p "+BASE+"/sessions && chmod 700 "+BASE+" "+BASE+"/sessions; " +
             "if [ -f "+q(BASE+"/current")+" ]; then id=$(cat "+q(BASE+"/current")+"); state=$(cat "+BASE+"/sessions/$id/phase 2>/dev/null); " +
             "case \"$state\" in active|paused|thermal_paused|thermal_pausing|starting|restoring|recovery_failed) [ \"$(sha256sum "+RUNNER+" | cut -d ' ' -f 1)\" = "+q(scriptSha)+" ] || { echo ERROR RESTORE_BEFORE_UPDATE; exit 1; };; esac; fi; " +
-            "cp "+q(script.getPath())+" "+RUNNER+".new && chown root:root "+RUNNER+".new && chmod 600 "+RUNNER+".new && mv "+RUNNER+".new "+RUNNER+" && /system/bin/sh -n "+RUNNER);
+            "cp "+q(script.getPath())+" "+RUNNER+".new && chown root:root "+RUNNER+".new && chmod 600 "+RUNNER+".new && /system/bin/sh -n "+RUNNER+".new && mv "+RUNNER+".new "+RUNNER);
         if(migration.contains("MIGRATE")) root("/system/bin/sh "+RUNNER+" start "+migrationId);
+        bootResumeAvailable=!profile.runtimeMount || root(
+            "[ -x /data/adb/ksud ] && [ -x /data/adb/ksu/bin/busybox ] && [ -x /system/bin/flock ] && "+
+            "[ -x /system/bin/nsenter ] && /system/bin/nsenter -t 1 -m -- /system/bin/true && echo READY || true"
+        ).trim().equals("READY");
     }
     Snapshot status() throws Exception { return new Snapshot(root("/system/bin/sh "+RUNNER+" reconcile")); }
     void start(Policy p) throws Exception {
         p.validate(); if(codec==null) connect();
         if(!p.profile.device.equals(profile.device)) throw new IllegalStateException("策略设备与连接设备不一致");
+        if(p.resume && !bootResumeAvailable) throw new IllegalStateException("当前 Root 环境无法注册开机继续，请先连接支持启动脚本的 KernelSU");
         if(p.gpuEnabled) {
             String[] parts=root("cat /sys/class/kgsl/kgsl-3d0/gpu_available_frequencies").trim().split("\\s+");
             int[] actual=new int[parts.length]; for(int i=0;i<parts.length;i++) actual[i]=Integer.parseInt(parts[i]);
@@ -108,24 +119,14 @@ public final class RootEngine {
             " && chmod 600 "+d+"/* && /system/bin/sh "+RUNNER+" start "+id);
     }
     void stop() throws Exception {
-        root("if [ -f "+BASE+"/current ]; then id=$(cat "+BASE+"/current); /system/bin/sh "+RUNNER+" restore \"$id\" MANUAL; fi");
+        root("if grep -q '^  stop)' "+RUNNER+" 2>/dev/null; then /system/bin/sh "+RUNNER+" stop; "+
+            "elif [ -f "+BASE+"/current ]; then id=$(cat "+BASE+"/current); /system/bin/sh "+RUNNER+" restore \"$id\" MANUAL; fi");
     }
-    /** Keep an already-running 15 session's boot hook in sync with the UI toggle. */
+    /** Update the current session and its hook in the same root operation. */
     boolean updateBootResume(boolean enabled) throws Exception {
         if(profile==null) throw new IllegalStateException("请先连接 Root");
-        if(profile.runtimeMount) return false;
-        String id=root("cat "+q(BASE+"/current")+" 2>/dev/null").trim();
-        if(id.isEmpty()) return false;
-        String dir=BASE+"/sessions/"+id;
-        String phase=root("cat "+q(dir+"/phase")+" 2>/dev/null").trim();
-        if(!phase.equals("active")&&!phase.equals("paused")) return false;
-        root("sed -i 's/^resume_boot=.*/resume_boot="+(enabled?1:0)+"/' "+q(dir+"/policy.env")+
-            " && chmod 600 "+q(dir+"/policy.env")+" && chown root:root "+q(dir+"/policy.env"));
-        String hook="/data/adb/service.d/70-pulse-thermal.sh";
-        if(enabled) root("mkdir -p /data/adb/service.d && printf '#!/system/bin/sh\\n/system/bin/sh /data/adb/pulse-thermal/runner.sh boot >> /data/adb/pulse-thermal/boot.log 2>&1\\n' > "+q(hook)+
-            " && chmod 700 "+q(hook)+" && chown root:root "+q(hook));
-        else root("rm -f "+q(hook));
-        return true;
+        if(enabled && !bootResumeAvailable) throw new IllegalStateException("当前 Root 环境无法注册开机继续");
+        return root("/system/bin/sh "+RUNNER+" set-resume "+(enabled?1:0)).trim().equals("OK UPDATED");
     }
     String export() throws Exception { return root("/system/bin/sh "+RUNNER+" export"); }
     private static byte[] readAll(InputStream input) throws Exception {
@@ -146,6 +147,8 @@ public final class RootEngine {
         if(code.contains("EXISTING_OVERRIDE")) return "已有其他温控配置，请先恢复后再应用";
         if(code.contains("ACTIVE_PROFILE_MISMATCH") || code.contains("NORMAL_PROFILE_REQUIRED")) return "当前不是已适配的原厂普通温控场景，请先退出其他调优工具";
         if(code.contains("FIRMWARE_CHANGED")) return "系统版本已变化，拒绝套用旧配置";
+        if(code.contains("KSU_BOOT_UNAVAILABLE")) return "KernelSU 启动脚本环境不可用";
+        if(code.contains("BOOT_RECOVERY_FAILED")) return "保存开机继续失败，请检查 KernelSU 后重试";
         if(code.contains("BOOST_UNAVAILABLE")) return "所选 Boost 档当前不可用；请启用系统 Boost 或选择普通频率档";
         if(code.contains("RESTORE_BEFORE_UPDATE")) return "请先恢复原厂策略，再更新控制程序";
         if(code.contains("SESSION_ALREADY_ACTIVE")) return "已有策略运行，请先恢复原厂再修改";

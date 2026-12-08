@@ -43,6 +43,7 @@ final class ThermalHub {
     void sync() { statusKnown=false; if(!connected) { connect(); return; } worker.execute(this::refresh); }
     void updateBootResume(boolean enabled) {
         worker.execute(() -> { try { boolean updated=engine.updateBootResume(enabled);
+                snapshot=engine.status(); statusKnown=true;
                 message=updated?(enabled?"开机继续已写入当前会话":"已关闭开机继续"):"开机继续已保存；应用策略后生效"; }
             catch(Exception e) { message=e.getMessage(); android.util.Log.e("PulseThermal","boot resume update failed",e); }
             finally { emit(); } });

@@ -32,7 +32,6 @@ public final class Policy {
         if(thermalAutoResume && (!profile.supportsGpu() || batteryResumeC<30 || batteryResumeC>=batteryC || cpuResumeC<60 || cpuResumeC>=cpuC)) throw new IllegalArgumentException("恢复温度须低于独立保护触发温度");
         if (minutes < 1 || minutes > 1440) throw new IllegalArgumentException("时间应为 1–1440 分钟");
         if (resume && !unlimited) throw new IllegalArgumentException("开机继续仅适用于持续运行");
-        if(resume && profile.runtimeMount) throw new IllegalArgumentException("临时 Root 设备仅支持本次开机持续运行");
     }
     public String title() { return mode.equals("fullmax") ? "全频释放" : mode.equals("custom") ? "逐档自定义" : "阶梯增强 · +"+boostPercent+"%"; }
     public String timeLabel() { return unlimited ? (resume ? "持续运行 · 开机继续" : "持续运行 · 本次开机") : minutes + " 分钟后恢复"; }

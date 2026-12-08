@@ -14,6 +14,8 @@ public final class Snapshot {
     public boolean thermalPaused() { return s("state").equals("thermal_paused"); }
     public String resumeRule() { return (n("cpu_limit")>0?"CPU ≤"+n("cpu_resume")/1000+"°C · ":"")+"电池 ≤"+n("battery_resume")/10+"°C · 机身 <"+n("body_limit")/1000+"°C，稳定 5 秒后恢复"; }
     public boolean paused() { return s("state").equals("paused"); }
+    public boolean bootPending() { return s("state").equals("boot_pending"); }
+    public boolean bootResumed() { return s("state").equals("active") && !s("boot_parent").isEmpty(); }
     public boolean regulatesBody() { return s("body_mode").equals("regulate") || s("body_mode").equals("performance"); }
     public String bodyRule() {
         return s("body_mode").equals("performance")?"机身 ≥"+n("body_limit")/1000+"°C 降频 / 低于上限全释放":
@@ -28,6 +30,7 @@ public final class Snapshot {
     public String countdown() {
         if (unprotected()) return "守护异常";
         if (restoring()) return "恢复中";
+        if (bootPending()) return "等待开机恢复";
         if (!active()) return "未运行";
         if (thermalPaused()) return "等待降温 · 自动恢复";
         if (paused()) return "等待场景恢复";
@@ -46,6 +49,9 @@ public final class Snapshot {
             case "BODY_LIMIT" -> "估算机身达到停止温度，已恢复原厂";
             case "CPU_LIMIT" -> "CPU 达到停止温度，已恢复原厂";
             case "REBOOT_RECOVERY" -> "重启后恢复原厂";
+            case "BOOT_PENDING" -> "等待 KernelSU 在开机完成后校验并恢复策略";
+            case "BOOT_HOOK_MISSED" -> "开机继续未执行，当前使用系统默认策略";
+            case "BOOT_RECHECK_FAILED" -> "开机校验未通过，未应用保存的策略";
             case "FIRMWARE_CHANGED" -> "系统已更新，已退出旧版本温控策略";
             case "SCENE_CHANGED" -> "系统切换温控场景，已恢复原厂";
             case "SCENE_PAUSED" -> "场景暂不兼容，已暂停；回到普通场景后继续";

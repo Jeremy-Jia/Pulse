@@ -29,6 +29,7 @@ public final class MainActivity extends Activity implements ThermalHub.Listener 
     ThermalViews.Chart chart;
     int page=0;
     boolean resumed=false;
+    boolean shownBootResumeAvailable;
     @Override public void onCreate(Bundle state) {
         super.onCreate(state); hub=ThermalHub.get(this); policy=Policy.load(this);
         getWindow().setStatusBarColor(BG); getWindow().setNavigationBarColor(BG);
@@ -212,11 +213,20 @@ public final class MainActivity extends Activity implements ThermalHub.Listener 
                 b.setOnClickListener(v -> { policy.minutes=n; save(); showPage(1); });
             } time.addView(quick);
         } else {
-            toggle(time,"重启后继续",policy.profile.runtimeMount?"临时 Root 仅本次开机有效；重启恢复原厂":"关闭时，重启会恢复原厂温控",policy.resume,!policy.profile.runtimeMount,checked -> { policy.resume=checked; save(); if(hub.connected) hub.updateBootResume(checked); });
-            gap(time,9); TextView t=label(time,(policy.regulatesBody()?"持续模式没有倒计时；机身自动调频与独立停止保护始终有效。":"持续模式没有倒计时；温度停止线始终有效。")+(policy.profile.runtimeMount?"":" 运行中切换会立即写入当前会话的启动钩子。"),11,MUTED); t.setLineSpacing(dp(this,3),1);
+            shownBootResumeAvailable=bootResumeAvailable();
+            String bootDescription=!policy.profile.runtimeMount ? "重启时先恢复原厂，再核对是否可以继续" :
+                shownBootResumeAvailable ? "由 KernelSU 在开机完成后重新校验并应用正在运行的策略" :
+                hub.connected ? "当前 KernelSU 启动脚本环境不可用" : "连接 Root 后检查 KernelSU 启动能力";
+            toggle(time,"重启后继续",bootDescription,policy.resume,shownBootResumeAvailable||policy.resume,checked -> {
+                policy.resume=checked; save();
+                if(hub.connected) hub.updateBootResume(checked);
+                showPage(1);
+            });
+            gap(time,9); TextView t=label(time,policy.regulatesBody()?"持续模式没有倒计时，温度调节与独立保护始终有效。":"持续模式没有倒计时，温度停止线始终有效。",11,MUTED); t.setLineSpacing(dp(this,3),1);
         }
         TextView footer=label(body,(policy.profile.supportsGpu()?"调整 CPU 曲线，可选放开 GPU 曲线；":"只调整 CPU 频率曲线，")+"保留芯片、充电和其他系统保护。设置修改后，先恢复原厂再应用新策略。",11,MUTED); footer.setLineSpacing(dp(this,4),1); gap(body,10);
     }
+    boolean bootResumeAvailable() { return !policy.profile.runtimeMount || (hub.connected && hub.engine.bootResumeAvailable); }
     void bodyTemperature(LinearLayout parent) { temperatureChoice(parent,"估算机身温度上限",35,52,policy.bodyC,n -> policy.bodyC=n); }
     void temperatureChoice(LinearLayout parent,String title,int min,int max,int value,IntChange change) {
         LinearLayout r=row(); r.setPadding(0,dp(this,10),0,dp(this,10));
@@ -300,7 +310,9 @@ public final class MainActivity extends Activity implements ThermalHub.Listener 
         recordTime=label(c,"运行时长 —",13,MUTED); gap(c,10); recordLimits=label(c,"停止条件 —",12,MUTED); gap(c,20);
         TextView export=button("导出温度与频率记录",0xff243631,TEAL); c.addView(export,new LinearLayout.LayoutParams(-1,dp(this,48))); export.setOnClickListener(v -> exportDialog());
         LinearLayout scope=card(body,20); label(scope,"已验证的工作范围",16,INK); gap(scope,15);
-        TextView details=label(scope,policy.profile.name+" / "+policy.profile.device+"\n"+(policy.profile.runtimeMount?"HyperOS 4.0.24.0 · 三组 CPU 曲线\n临时 Root · 重启恢复原厂":"HyperOS 4.0.0.19 · 两组 CPU 曲线")+"\n\n只对匹配版本启用修改。系统更新后若校验不匹配，会拒绝应用旧配置。",12,MUTED); details.setLineSpacing(dp(this,6),1);
+        TextView details=label(scope,policy.profile.name+" / "+policy.profile.device+"\n"+(policy.profile.runtimeMount?
+            "三组 CPU 曲线和独立 GPU 曲线\n"+(bootResumeAvailable()?"KernelSU 启动环境已检测":"重启继续能力将在连接 Root 时检查"):
+            "两组 CPU 曲线")+"\n\n固件指纹与频率表匹配后才会应用策略。",12,MUTED); details.setLineSpacing(dp(this,6),1);
         LinearLayout recovery=card(body,20); label(recovery,"恢复与卸载",16,INK); gap(recovery,12);
         TextView text=label(recovery,(policy.regulatesBody()?"机身达到温度上限只调低频率，低于上限即全释放；会话继续运行。\n\n独立温度保护触发时暂停并通知；启用自动恢复后，降温至所设条件会恢复性能策略。手动停止、时间到或守护异常会结束会话。":"手动停止、时间到、温度触线或守护异常，都会恢复原厂配置。")+"\n\n卸载前请先点“恢复原厂”。持续模式的开机继续也会一并关闭。",12,MUTED); text.setLineSpacing(dp(this,5),1);
         TextView b=button("立即恢复原厂",BG,AMBER); gap(recovery,17); recovery.addView(b,new LinearLayout.LayoutParams(-1,dp(this,46))); b.setOnClickListener(v -> hub.stop());
@@ -322,17 +334,20 @@ public final class MainActivity extends Activity implements ThermalHub.Listener 
     }
     @Override public void update() {
         if(!resumed) return;
+        if(page==1 && policy.unlimited && shownBootResumeAvailable!=bootResumeAvailable()) { showPage(1); return; }
         Snapshot s=hub.snapshot; boolean active=hub.statusKnown && s.active();
         if(active && !hub.busy && !ThermalService.running) startForegroundService(new Intent(this,ThermalService.class));
         connectionStatus.setText(hub.message);
         rootBadge.setText(hub.busy?"处理中":hub.connected?"● ROOT 已连接":"连接 ROOT"); rootBadge.setTextColor(hub.connected?TEAL:AMBER);
-        apply.setText(hub.busy?"处理中…":!hub.statusKnown&&hub.connected?"正在核对状态":s.unprotected()||s.recoveryFailed()||s.restoring()?"请先确认恢复":s.thermalPaused()?"等待降温恢复":s.paused()?"等待场景恢复":active?"策略运行中":hub.connected?"应用策略":"连接并应用策略");
-        boolean canApply=!hub.busy && !active && !s.unprotected() && !s.recoveryFailed() && !s.restoring() && (!hub.connected || hub.statusKnown);
+        apply.setText(hub.busy?"处理中…":!hub.statusKnown&&hub.connected?"正在核对状态":s.bootPending()?"等待开机恢复":s.unprotected()||s.recoveryFailed()||s.restoring()?"请先确认恢复":s.thermalPaused()?"等待降温恢复":s.paused()?"等待场景恢复":active?"策略运行中":hub.connected?"应用策略":"连接并应用策略");
+        boolean canApply=!hub.busy && !active && !s.bootPending() && !s.unprotected() && !s.recoveryFailed() && !s.restoring() && (!hub.connected || hub.statusKnown);
         apply.setEnabled(canApply); apply.setAlpha(canApply?1:.55f);
-        restore.setEnabled(!hub.busy && (hub.connected||hub.engine.rootGranted)); restore.setText(s.thermalPaused()?"停止策略":s.recoveryFailed()?"重试恢复":"恢复原厂");
+        restore.setEnabled(!hub.busy && (hub.connected||hub.engine.rootGranted)); restore.setText(s.bootPending()?"取消开机恢复":s.thermalPaused()?"停止策略":s.recoveryFailed()?"重试恢复":"恢复原厂");
         if(heroTitle!=null) {
             heroTitle.setText(!hub.statusKnown?"正在核对状态":s.unprotected()?"守护异常":s.restoring()?"正在恢复原厂":s.s("state").equals("starting")?"正在启动策略":s.thermalPaused()?"降温暂停":s.paused()?"策略已暂停":active?(s.cooling()?"温度调节中":s.s("mode").equals("fullmax")?"全频释放":s.s("mode").equals("custom")?"逐档自定义":"阶梯增强 +"+s.n("boost_percent")+"%"):s.recoveryFailed()?"恢复待确认":"原厂温控");
             heroSub.setText(!hub.statusKnown?"正在读取实时进程与心跳；上次状态暂不作为运行依据":s.unprotected()||s.recoveryFailed()?s.reason():s.thermalPaused()?s.reason()+"\n"+s.resumeRule():s.paused()?s.reason():active?(s.regulatesBody()?s.bodyRule()+(s.cooling()?"\n上限档位 "+s.n("cooling_percent")+"% · 会话持续":" · 会话持续")+"\n双守护在线 · 心跳正常":"频率曲线已放开 · 达到停止条件自动恢复"):s.s("state").equals("restored")?s.reason():"按需放开频率，让每次测试都有据可查。");
+            if(hub.statusKnown && s.bootPending()) { heroTitle.setText("等待开机恢复"); heroSub.setText(s.reason()); }
+            else if(hub.statusKnown && s.bootResumed()) heroSub.append("\n本次开机已恢复");
             countdown.setText(hub.statusKnown?s.countdown():"核对中");
             for(int group:policy.profile.groups) { frequencies.get(group).setText(s.frequency("freq"+group)); maxima.get(group).setText("上限 "+s.frequency("max"+group)+" GHz"); }
             tempBattery.setText(s.temperature("battery_dc",10)); tempBody.setText(s.temperature("body_mc",1000)); tempCpu.setText(s.temperature("cpu_mc",1000));
