@@ -23,7 +23,7 @@ Pulse 1.8 保留原有监测、悬浮窗、小部件和性能实验室，从首�
 
 ## AI 键快捷动作
 
-Pulse 1.9.3 提供「Pulse 全频释放」动作。设备解锁后，系统侧的按键管理器可以打开包 dev.pulse.monitor 的 dev.pulse.thermal.FullReleaseShortcutActivity。入口限拥有 Android DUMP 权限的调用方。Pulse 会沿用当前选定的频率上限、时长和温度保护，以全频释放模式开启会话。正在运行或恢复的会话会先显示状态，由用户决定何时停止。
+Pulse 1.9.3 提供「Pulse 全频释放」动作。1.9.4 修复了短时间内再次按侧键时，系统只切回旧窗口的问题。设备解锁后，系统侧的按键管理器可以打开包 dev.pulse.monitor 的 dev.pulse.thermal.FullReleaseShortcutActivity。入口限拥有 Android DUMP 权限的调用方。Pulse 会沿用当前选定的频率上限、时长和温度保护，以全频释放模式开启会话。正在运行或恢复的会话会先显示状态，由用户决定何时停止。
 
 小米 18 Pro 的系统 AI 键菜单由 HyperOS 提供。「AI 键增强」模块中的「完全自定义 → 打开页面」接受以下组件。设好后，在系统「AI 键 → 短按」选择「完全自定义」。
 

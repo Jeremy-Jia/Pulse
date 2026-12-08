@@ -17,10 +17,11 @@ public final class FullReleaseShortcutActivity extends Activity {
             } else {
                 Intent launch = new Intent(this, MainActivity.class)
                     .setAction(ThermalService.START_FULL_RELEASE)
-                    .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_SINGLE_TOP);
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP |
+                        Intent.FLAG_ACTIVITY_SINGLE_TOP);
                 startActivity(launch);
             }
         }
-        finish();
+        finishAndRemoveTask();
     }
 }
