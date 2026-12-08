@@ -29,9 +29,24 @@ final class ThermalHub {
         worker.execute(() -> { try { engine.connect(); connected=true; snapshot=engine.status(); statusKnown=true; message=engine.profile.name+" · 当前固件适配通过"; }
             catch(Exception e) { connected=false; statusKnown=false; message=e.getMessage(); } finally { busy=false; emit(); } });
     }
-    void apply(Policy p) {
+    void apply(Policy p) { apply(p,false); }
+    void apply(Policy p,boolean fromShortcut) {
         if(busy) return; busy=true; message="正在应用策略并校验实际加载结果…"; emit();
-        worker.execute(() -> { try { if(!connected) { engine.connect(); connected=true; } engine.start(p); snapshot=engine.status(); statusKnown=true; message="策略已生效，独立守护正在运行"; }
+        worker.execute(() -> { try {
+                if(!connected) { engine.connect(); connected=true; }
+                if(fromShortcut) {
+                    snapshot=engine.status();
+                    statusKnown=true;
+                    if(snapshot.active() || snapshot.bootPending() || snapshot.restoring() ||
+                        snapshot.unprotected() || snapshot.recoveryFailed()) {
+                        message=snapshot.s("state").equals("active") && snapshot.s("mode").equals("fullmax")
+                            ? "全频释放已经运行中"
+                            : "请先停止或恢复当前温控策略，再启动全频释放";
+                        return;
+                    }
+                }
+                engine.start(p); snapshot=engine.status(); statusKnown=true; message="策略已生效，独立守护正在运行";
+            }
             catch(Exception e) { message=e.getMessage(); android.util.Log.e("PulseThermal","apply failed",e); try { snapshot=engine.status(); statusKnown=true; } catch(Exception ignored) { statusKnown=false; } }
             finally { busy=false; emit(); } });
     }

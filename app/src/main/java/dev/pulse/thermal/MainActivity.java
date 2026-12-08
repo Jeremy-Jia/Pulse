@@ -30,8 +30,10 @@ public final class MainActivity extends Activity implements ThermalHub.Listener 
     int page=0;
     boolean resumed=false;
     boolean shownBootResumeAvailable;
+    boolean fullReleasePending;
     @Override public void onCreate(Bundle state) {
         super.onCreate(state); hub=ThermalHub.get(this); policy=Policy.load(this);
+        fullReleasePending=state==null && ThermalService.START_FULL_RELEASE.equals(getIntent().getAction());
         getWindow().setStatusBarColor(BG); getWindow().setNavigationBarColor(BG);
         if(Build.VERSION.SDK_INT>=30) getWindow().setDecorFitsSystemWindows(false);
         root=column(this); root.setBackgroundColor(BG);
@@ -62,7 +64,27 @@ public final class MainActivity extends Activity implements ThermalHub.Listener 
         nav=row(); nav.setPadding(dp(this,20),dp(this,4),dp(this,20),dp(this,6)); root.addView(nav,new LinearLayout.LayoutParams(-1,dp(this,59)));
         showPage(0);
     }
-    @Override protected void onResume() { super.onResume(); resumed=true; hub.listeners.add(this); if(!hub.busy) hub.sync(); update(); }
+    @Override protected void onResume() {
+        super.onResume();
+        resumed=true;
+        hub.listeners.add(this);
+        if(fullReleasePending) launchFullRelease();
+        else if(!hub.busy) hub.sync();
+        update();
+    }
+    @Override protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        if(ThermalService.START_FULL_RELEASE.equals(intent.getAction())) {
+            fullReleasePending=true;
+            if(resumed) launchFullRelease();
+        }
+    }
+    private void launchFullRelease() {
+        fullReleasePending=false;
+        setIntent(new Intent(this,MainActivity.class));
+        if(page!=0) showPage(0);
+        startForegroundService(new Intent(this,ThermalService.class).setAction(ThermalService.START_FULL_RELEASE));
+    }
     @Override protected void onPause() { resumed=false; hub.listeners.remove(this); super.onPause(); }
     LinearLayout row() { LinearLayout l=new LinearLayout(this); l.setOrientation(LinearLayout.HORIZONTAL); l.setGravity(Gravity.CENTER_VERTICAL); return l; }
     void marginTop(View v,int n) { LinearLayout.LayoutParams p=new LinearLayout.LayoutParams(-1,-2); p.topMargin=dp(this,n); v.setLayoutParams(p); }

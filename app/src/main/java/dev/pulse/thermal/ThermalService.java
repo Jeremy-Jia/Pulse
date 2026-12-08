@@ -8,6 +8,7 @@ import android.os.*;
 
 public final class ThermalService extends Service implements ThermalHub.Listener {
     static final String START="dev.pulse.thermal.START", STOP="dev.pulse.thermal.STOP";
+    static final String START_FULL_RELEASE="dev.pulse.thermal.START_FULL_RELEASE";
     static final int ID=71, ALERT_ID=72;
     static volatile boolean running;
     ThermalHub hub;
@@ -23,15 +24,18 @@ public final class ThermalService extends Service implements ThermalHub.Listener
         if(Build.VERSION.SDK_INT>=34) startForeground(ID,n,ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE); else startForeground(ID,n);
     }
     @Override public int onStartCommand(Intent intent,int flags,int startId) {
-        if(intent!=null && STOP.equals(intent.getAction())) { requested=true; hub.stop(); }
-        else if(intent!=null && START.equals(intent.getAction())) {
+        String action=intent==null?null:intent.getAction();
+        boolean fullRelease=START_FULL_RELEASE.equals(action);
+        if(STOP.equals(action)) { requested=true; hub.stop(); }
+        else if(START.equals(action) || fullRelease) {
             requested=true;
             Policy p=Policy.load(this);
-            if(!p.unlimited) {
+            if(fullRelease) p.mode="fullmax";
+            if(!p.unlimited && (wake==null || !wake.isHeld())) {
                 wake=getSystemService(PowerManager.class).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK,"PulseThermal:TimedSession");
                 wake.acquire(p.minutes*60000L+60000L);
             }
-            hub.apply(p);
+            hub.apply(p,fullRelease);
         } else {
             requested=true;
             Policy p=Policy.load(this); if(p.unlimited && p.resume) bootWaitUntil=SystemClock.elapsedRealtime()+(p.profile.runtimeMount?300000:150000);
