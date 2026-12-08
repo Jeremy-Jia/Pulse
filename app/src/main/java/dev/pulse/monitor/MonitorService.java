@@ -30,7 +30,9 @@ public final class MonitorService extends Service {
     @Override public int onStartCommand(Intent intent,int flags,int startId) {
         String action=intent==null?ACTION_START:intent.getAction();
         if(ACTION_STOP.equals(action)) { prefs.putBoolean("monitor_wanted",false); stopSelf(); return START_NOT_STICKY; }
-        if(ACTION_TOGGLE_OVERLAY.equals(action)) prefs.putBoolean("overlay_enabled",!prefs.getBoolean("overlay_enabled",true));
+        if (ACTION_TOGGLE_OVERLAY.equals(action)) {
+            prefs.putBoolean("overlay_enabled", overlay == null);
+        }
         Notification initial=notification();
         if(Build.VERSION.SDK_INT>=34) startForeground(NOTIFICATION_ID,initial,ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE);
         else startForeground(NOTIFICATION_ID,initial);
