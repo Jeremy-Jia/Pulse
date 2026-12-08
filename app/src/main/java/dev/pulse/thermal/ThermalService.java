@@ -5,10 +5,12 @@ import android.app.*;
 import android.content.Intent;
 import android.content.pm.ServiceInfo;
 import android.os.*;
+import android.widget.Toast;
 
 public final class ThermalService extends Service implements ThermalHub.Listener {
     static final String START="dev.pulse.thermal.START", STOP="dev.pulse.thermal.STOP";
     static final String START_FULL_RELEASE="dev.pulse.thermal.START_FULL_RELEASE";
+    static final String TOGGLE_FULL_RELEASE="dev.pulse.thermal.TOGGLE_FULL_RELEASE";
     static final int ID=71, ALERT_ID=72;
     static volatile boolean running;
     ThermalHub hub;
@@ -26,15 +28,27 @@ public final class ThermalService extends Service implements ThermalHub.Listener
     @Override public int onStartCommand(Intent intent,int flags,int startId) {
         String action=intent==null?null:intent.getAction();
         boolean fullRelease=START_FULL_RELEASE.equals(action);
-        if(STOP.equals(action)) { requested=true; hub.stop(); }
+        if(TOGGLE_FULL_RELEASE.equals(action)) {
+            requested=true;
+            KeyguardManager keyguard=getSystemService(KeyguardManager.class);
+            if(keyguard==null || keyguard.isKeyguardLocked()) {
+                Toast.makeText(this,"请先解锁，再切换全频释放",Toast.LENGTH_SHORT).show();
+                if(!hub.busy) hub.sync();
+            } else {
+                Policy policy=Policy.load(this);
+                hub.toggleFullRelease(policy,(feedback,started) -> {
+                    if(started && running) acquireTimedWakeLock(policy);
+                    ThermalFeedback.show(getApplicationContext(),feedback);
+                    if(!hub.connected && !hub.busy) stopSelfResult(startId);
+                });
+            }
+        }
+        else if(STOP.equals(action)) { requested=true; hub.stop(); }
         else if(START.equals(action) || fullRelease) {
             requested=true;
             Policy p=Policy.load(this);
             if(fullRelease) p.mode="fullmax";
-            if(!p.unlimited && (wake==null || !wake.isHeld())) {
-                wake=getSystemService(PowerManager.class).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK,"PulseThermal:TimedSession");
-                wake.acquire(p.minutes*60000L+60000L);
-            }
+            acquireTimedWakeLock(p);
             hub.apply(p,fullRelease);
         } else {
             requested=true;
@@ -42,6 +56,12 @@ public final class ThermalService extends Service implements ThermalHub.Listener
             hub.sync();
         }
         return START_STICKY;
+    }
+    private void acquireTimedWakeLock(Policy policy) {
+        if(!policy.unlimited && (wake==null || !wake.isHeld())) {
+            wake=getSystemService(PowerManager.class).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK,"PulseThermal:TimedSession");
+            wake.acquire(policy.minutes*60000L+60000L);
+        }
     }
     Notification notification(String text) {
         PendingIntent open=PendingIntent.getActivity(this,0,new Intent(this,MainActivity.class),PendingIntent.FLAG_IMMUTABLE|PendingIntent.FLAG_UPDATE_CURRENT);

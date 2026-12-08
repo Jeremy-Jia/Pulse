@@ -3,10 +3,12 @@ package dev.pulse.thermal;
 import android.content.Context;
 import android.os.Handler;
 import android.os.Looper;
+import android.util.Log;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
+import java.util.function.BiConsumer;
 
 final class ThermalHub {
     interface Listener { void update(); }
@@ -54,6 +56,63 @@ final class ThermalHub {
         if(busy) return; busy=true; emit();
         worker.execute(() -> { try { android.util.Log.i("PulseThermal","restore begin"); engine.stop(); if(!connected) { engine.connect(); connected=true; } snapshot=engine.status(); statusKnown=true; message="已恢复原厂温控"; android.util.Log.i("PulseThermal","restore complete "+snapshot.s("state")); }
             catch(Exception e) { statusKnown=false; message=e.getMessage(); android.util.Log.e("PulseThermal","restore failed",e); } finally { busy=false; emit(); } });
+    }
+    void toggleFullRelease(Policy policy, BiConsumer<String, Boolean> finished) {
+        if (busy) {
+            finished.accept("温控操作进行中，请稍候", false);
+            return;
+        }
+        busy = true;
+        message = "正在切换全频释放…";
+        emit();
+        worker.execute(() -> {
+            boolean started = false;
+            try {
+                if (!connected) {
+                    engine.connect();
+                    connected = true;
+                }
+                snapshot = engine.status();
+                statusKnown = true;
+                if (snapshot.inactive()) {
+                    policy.mode = "fullmax";
+                    engine.start(policy);
+                    snapshot = engine.status();
+                    if (!"fullmax".equals(snapshot.s("mode")) || !snapshot.active()) {
+                        throw new IllegalStateException(snapshot.reason());
+                    }
+                    started = true;
+                    message = snapshot.thermalPaused() ? "全频释放已开启 · 等待降温" :
+                        snapshot.paused() ? "全频释放已开启 · 等待场景恢复" : "全频释放已开启";
+                    Log.i("PulseThermal", "Side key enabled full release");
+                } else if ("fullmax".equals(snapshot.s("mode"))) {
+                    engine.stop();
+                    snapshot = engine.status();
+                    if (!snapshot.inactive()) throw new IllegalStateException("原厂温控恢复未确认");
+                    message = "全频释放已关闭";
+                    Log.i("PulseThermal", "Side key disabled full release");
+                } else {
+                    message = "请先停止当前温控策略";
+                }
+            } catch (Exception failure) {
+                Log.w("PulseThermal", "Side key full release toggle failed", failure);
+                String detail = failure.getMessage();
+                message = detail == null || detail.isBlank() || detail.length() > 28 ?
+                    "全频释放切换失败" : "切换失败 · " + detail;
+                try {
+                    snapshot = engine.status();
+                    statusKnown = true;
+                } catch (Exception unavailable) {
+                    statusKnown = false;
+                }
+            } finally {
+                String feedback = message;
+                boolean enabled = started;
+                busy = false;
+                main.post(() -> finished.accept(feedback, enabled));
+                emit();
+            }
+        });
     }
     void sync() { statusKnown=false; if(!connected) { connect(); return; } worker.execute(this::refresh); }
     void updateBootResume(boolean enabled) {

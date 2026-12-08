@@ -11,6 +11,7 @@ public final class Snapshot {
     public long n(String k) { try { return Long.parseLong(s(k)); } catch(Exception ignored) { return 0; } }
     /** Session ownership includes a paused scene; it is not a stopped session. */
     public boolean active() { return s("state").equals("active") || s("state").equals("starting") || paused() || thermalPaused() || s("state").equals("thermal_pausing"); }
+    public boolean inactive() { return s("state").equals("idle") || s("state").equals("restored"); }
     public boolean thermalPaused() { return s("state").equals("thermal_paused"); }
     public String resumeRule() { return (n("cpu_limit")>0?"CPU ≤"+n("cpu_resume")/1000+"°C · ":"")+"电池 ≤"+n("battery_resume")/10+"°C · 机身 <"+n("body_limit")/1000+"°C，稳定 5 秒后恢复"; }
     public boolean paused() { return s("state").equals("paused"); }
