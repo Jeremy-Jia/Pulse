@@ -74,15 +74,25 @@ frequency_tables() {
   cat "$P6/scaling_boost_frequencies"
 }
 body_feedback() { case "$body_mode" in regulate|performance) return 0;; *) return 1;; esac; }
+global_control() { [ "$RUNTIME_MOUNT" = 1 ] && body_feedback; }
 guard_phase() { case "$1" in active|starting|paused|thermal_paused|thermal_pausing) return 0;; *) return 1;; esac; }
 birth() { awk '{print $22}' "/proc/$1/stat" 2>/dev/null; }
 peer_identity() {
+  local command_name runner_name role_name session_id
   peer=''; saved_birth=''
   [ -s "$D/$1.pid" ] && [ -s "$D/$1.birth" ] || return 1
   read -r peer < "$D/$1.pid" 2>/dev/null
   read -r saved_birth < "$D/$1.birth" 2>/dev/null
   number "$peer" && number "$saved_birth" && [ "$(birth "$peer")" = "$saved_birth" ] || return 1
-  tr '\0' ' ' < "/proc/$peer/cmdline" 2>/dev/null | grep -qF "$SELF $1 $ID "
+  # A peer can exit between the PID check and opening cmdline. Use one file
+  # redirection so a failed open never leaves a reader blocked on a pipe.
+  {
+    IFS= read -r -d '' command_name &&
+    IFS= read -r -d '' runner_name &&
+    IFS= read -r -d '' role_name &&
+    IFS= read -r -d '' session_id &&
+    [ "$runner_name" = "$SELF" ] && [ "$role_name" = "$1" ] && [ "$session_id" = "$ID" ]
+  } 2>/dev/null < "/proc/$peer/cmdline"
 }
 peer_healthy() {
   peer_identity "$1" || return 1
@@ -255,13 +265,25 @@ gpu_user_read() {
   number "$gpu_user_level" && [ "$gpu_user_level" -le 25 ]
 }
 gpu_user_owned() { grep -qx "$gpu_user_level" "$D/gpu.votes" 2>/dev/null; }
+gpu_release_target() {
+  local prior_scene prior_level live_scene
+  gpu_release_level=$initial_gpu_user_level
+  if global_control && [ -s "$D/gpu.prior" ]; then
+    read -r prior_scene prior_level < "$D/gpu.prior" || return 1
+    number "$prior_level" && [ "$prior_level" -le 25 ] || return 1
+    if read -r live_scene < "$TM/sconfig" && [ "$live_scene" = "$prior_scene" ] &&
+       [ "$prior_level" -gt "$gpu_release_level" ]; then
+      gpu_release_level=$prior_level
+    fi
+  fi
+}
 release_gpu_vote() {
   body_feedback && [ "$gpu_enabled" = 1 ] && [ -f "$D/gpu.votes" ] || return 0
-  number "$initial_gpu_user_level" && [ "$initial_gpu_user_level" -le 25 ] && gpu_user_read || return 1
-  [ "$gpu_user_level" != "$initial_gpu_user_level" ] || return 0
+  number "$initial_gpu_user_level" && [ "$initial_gpu_user_level" -le 25 ] && gpu_release_target && gpu_user_read || return 1
+  [ "$gpu_user_level" != "$gpu_release_level" ] || return 0
   if gpu_user_owned; then
-    echo "$initial_gpu_user_level" > "$GPU/max_pwrlevel" || return 1
-    gpu_user_read && [ "$gpu_user_level" = "$initial_gpu_user_level" ] || return 1
+    echo "$gpu_release_level" > "$GPU/max_pwrlevel" || return 1
+    gpu_user_read && [ "$gpu_user_level" = "$gpu_release_level" ] || return 1
   else event "FOREIGN_GPU_VOTE_NOT_OVERWRITTEN level=$gpu_user_level"; fi
 }
 release_cpu_votes() {
@@ -274,24 +296,29 @@ release_cpu_votes() {
 }
 gpu_target() {
   cooling_percent=$((100-next_level*20))
-desired_gpu_level=$initial_gpu_user_level
-if [ "$next_level" -gt 0 ]; then
-  # Divide first: Android shell arithmetic must not overflow at MHz * percent.
-  floor_frequency "$((gpu_cap_hz/100*cooling_percent))" $(cat "$GPU/gpu_available_frequencies") || return 1
-  gpu_index=0
-  for frequency in $(cat "$GPU/gpu_available_frequencies"); do
-    if [ "$frequency" = "$selected_frequency" ]; then [ "$desired_gpu_level" -ge "$gpu_index" ] || desired_gpu_level=$gpu_index; break; fi
-    gpu_index=$((gpu_index+1))
-  done
-fi
+  gpu_release_target || return 1
+  desired_gpu_level=$gpu_release_level
+  if [ "$next_level" -gt 0 ] || global_control; then
+    # Divide first: Android shell arithmetic must not overflow at MHz * percent.
+    floor_frequency "$((gpu_cap_hz/100*cooling_percent))" $(cat "$GPU/gpu_available_frequencies") || return 1
+    gpu_index=0
+    for frequency in $(cat "$GPU/gpu_available_frequencies"); do
+      if [ "$frequency" = "$selected_frequency" ]; then
+        [ "$desired_gpu_level" -ge "$gpu_index" ] || desired_gpu_level=$gpu_index
+        break
+      fi
+      gpu_index=$((gpu_index+1))
+    done
+  fi
 }
-# Some device transitions reset user votes. Repair drift only while a cooling
-# cap is required; normal below-limit operation never repeatedly pins maxima.
+# Some device transitions reset user votes. The effective CPU limit may also be
+# lower than Pulse's request when the firmware casts its own vote.
 cooling_votes_drifted() {
   cooling_percent=$((100-next_level*20))
   if [ "$gpu_enabled" = 1 ]; then
     gpu_target && gpu_user_read || return 0
-    [ "$gpu_user_level" = "$desired_gpu_level" ] || return 0
+    [ "$gpu_user_level" = "$desired_gpu_level" ] ||
+      { global_control && [ "$gpu_user_level" -gt "$desired_gpu_level" ]; } || return 0
   fi
   for check_group in $GROUPS; do
     eval "check_node=\$P$check_group; check_cap=\$cap$check_group"
@@ -305,12 +332,24 @@ write_cooling_votes() {
   cooling_percent=$((100-next_level*20))
   if [ "$gpu_enabled" = 1 ]; then
     gpu_user_read || return 1
-    [ "$gpu_user_level" = "$initial_gpu_user_level" ] || gpu_user_owned || return 1
     gpu_target || return 1
-    # Write-ahead ownership set also covers a crash between sysfs write and state save.
-    grep -qx "$desired_gpu_level" "$D/gpu.votes" 2>/dev/null || echo "$desired_gpu_level" >> "$D/gpu.votes" || return 1
-    echo "$desired_gpu_level" > "$GPU/max_pwrlevel" || return 1
-    gpu_user_read && [ "$gpu_user_level" = "$desired_gpu_level" ] || return 1
+    if [ "$gpu_user_level" != "$gpu_release_level" ] && ! gpu_user_owned; then
+      global_control || return 1
+      if [ "$gpu_user_level" -ge "$desired_gpu_level" ]; then
+        # The scene already supplies an equal or tighter cap.
+        desired_gpu_level=$gpu_user_level
+      else
+        read -r gpu_prior_scene < "$TM/sconfig" || return 1
+        printf '%s %s\n' "$gpu_prior_scene" "$gpu_user_level" > "$D/gpu.prior.new" &&
+          mv "$D/gpu.prior.new" "$D/gpu.prior" || return 1
+      fi
+    fi
+    if [ "$gpu_user_level" != "$desired_gpu_level" ]; then
+      # Record ownership before writing, including if the guard exits between the two.
+      grep -qx "$desired_gpu_level" "$D/gpu.votes" 2>/dev/null || echo "$desired_gpu_level" >> "$D/gpu.votes" || return 1
+      echo "$desired_gpu_level" > "$GPU/max_pwrlevel" || return 1
+      gpu_user_read && [ "$gpu_user_level" = "$desired_gpu_level" ] || return 1
+    fi
   fi
   for group in $GROUPS; do
     eval "node=\$P$group; requested_cap=\$cap$group"
@@ -327,7 +366,8 @@ update_cooling() {
   if ! load_cooling; then control_unlock; return 1; fi
   choose_cooling
   [ "$control_state" != paused ] || next_level=0
-  if [ "$next_level" != "$cooling_level" ] || [ "${1:-}" = initial ] || { [ "$next_level" -gt 0 ] && cooling_votes_drifted; }; then
+  if [ "$next_level" != "$cooling_level" ] || [ "${1:-}" = initial ] ||
+     { { [ "$next_level" -gt 0 ] || global_control; } && cooling_votes_drifted; }; then
     if ! write_cooling_votes; then control_unlock; return 1; fi
     transition_time=$cooling_since
     if [ "$next_level" != "$cooling_level" ] || [ "${1:-}" = initial ]; then transition_time=$now; fi
@@ -353,13 +393,18 @@ pause_for_temperature() {
   pause_cause=$1
   control_lock || return 1
   [ ! -f "$D/stop.requested" ] || { control_unlock; return 0; }
-  [ "$(hash_file "$OVERRIDE")" = "$trial_cipher_hash" ] || { control_unlock; return 1; }
+  profile_hash=$(hash_file "$OVERRIDE")
+  if global_control; then
+    global_override_valid "$profile_hash" || { control_unlock; return 1; }
+  else
+    [ "$profile_hash" = "$trial_cipher_hash" ] || { control_unlock; return 1; }
+  fi
   phase thermal_pausing
-  if ! install "$D/original.bin"; then control_unlock; return 1; fi
+  if [ "$profile_hash" = "$trial_cipher_hash" ] && ! install "$D/original.bin"; then control_unlock; return 1; fi
   pause_loaded=0
   for pause_tick in $(seq 1 8); do
     pause_hash=$(hash_file "$ACTIVE")
-    if [ "$pause_hash" = "$ORIGINAL" ] || { [ "$(cat "$TM/sconfig")" != 0 ] && [ "$pause_hash" != "$trial_hash" ]; }; then pause_loaded=1; break; fi
+    if stock_profile_ready "$pause_hash"; then pause_loaded=1; break; fi
     sleep 1
   done
   if [ "$pause_loaded" != 1 ] || ! release_gpu_vote || ! release_cpu_votes; then control_unlock; return 1; fi
@@ -373,17 +418,12 @@ resume_after_cooling() {
   control_lock || return 1
   [ ! -f "$D/stop.requested" ] || { control_unlock; return 0; }
   [ "$(cat "$D/phase")" = thermal_paused ] || { control_unlock; return 0; }
-  if ! readings || ! temperature_resume_ready || [ "$(hash_file "$ACTIVE")" != "$ORIGINAL" ]; then control_unlock; return 0; fi
+  if ! readings || ! temperature_resume_ready || ! stock_profile_ready "$(hash_file "$ACTIVE")"; then control_unlock; return 0; fi
   if [ "$(hash_file /vendor/bin/mi_thermald)" != "$BINARY" ] || [ "$(hash_file /odm/etc/thermal-normal.conf)" != "$ORIGINAL_CIPHER" ] ||
-     [ "$(hash_file "$OVERRIDE")" != "$ORIGINAL_CIPHER" ]; then control_unlock; return 1; fi
+     ! paused_override_valid; then control_unlock; return 1; fi
   phase starting; next_level=0
-  if ! write_cooling_votes || ! install "$D/trial.bin"; then control_unlock; return 1; fi
-  resume_loaded=0
-  for resume_tick in $(seq 1 6); do
-    [ "$(hash_file "$ACTIVE")" = "$trial_hash" ] && { resume_loaded=1; break; }
-    [ ! -f "$D/stop.requested" ] || break
-    sleep 1
-  done
+  if ! write_cooling_votes; then control_unlock; return 1; fi
+  resume_loaded=0; apply_current_profile && resume_loaded=1
   if [ -f "$D/stop.requested" ]; then phase restoring; control_unlock; return 0; fi
   [ "$resume_loaded" = 1 ] || { control_unlock; return 1; }
   upnow; echo "0 $now" > "$D/cooling.new"; mv "$D/cooling.new" "$D/cooling"
@@ -398,6 +438,44 @@ install() {
     chcon u:object_r:thermal_data_file:s0 "$D/pending.conf" && mv "$D/pending.conf" "$OVERRIDE" || return 1
   # The firmware directory watcher reacts to IN_MODIFY, not rename alone.
   dd if="$1" of="$OVERRIDE" bs=1 count=1 conv=notrunc 2>/dev/null
+}
+stock_profile_ready() {
+  [ "$1" = "$ORIGINAL" ] || { global_control && [ -n "$1" ] && [ "$1" != "$trial_hash" ]; }
+}
+global_override_valid() {
+  local expected_mount
+  read -r expected_mount < "$D/mount.id" || return 1
+  [ -n "$expected_mount" ] && [ "$(mount_id)" = "$expected_mount" ] || return 1
+  [ "$1" = "$trial_cipher_hash" ] || [ "$1" = "$ORIGINAL_CIPHER" ] ||
+    { [ -z "$1" ] && [ ! -e "$OVERRIDE" ]; }
+}
+paused_override_valid() {
+  local current_override
+  current_override=$(hash_file "$OVERRIDE")
+  if global_control; then
+    global_override_valid "$current_override" && [ "$current_override" != "$trial_cipher_hash" ]
+  else
+    [ "$current_override" = "$ORIGINAL_CIPHER" ]
+  fi
+}
+# A verified ordinary curve is only installed while the factory ordinary
+# profile is loaded. The regulator's user votes also work with other scenes.
+apply_current_profile() {
+  local current_profile load_tick
+  current_profile=$(hash_file "$ACTIVE")
+  [ "$current_profile" != "$trial_hash" ] || return 0
+  if [ "$current_profile" != "$ORIGINAL" ]; then stock_profile_ready "$current_profile"; return; fi
+  if global_control && [ "$(cat "$TM/sconfig")" != 0 ]; then return 0; fi
+  install "$D/trial.bin" || return 1
+  for load_tick in $(seq 1 6); do
+    [ ! -f "$D/stop.requested" ] || return 1
+    current_profile=$(hash_file "$ACTIVE")
+    [ "$current_profile" != "$trial_hash" ] || return 0
+    # A scene switch can overtake the daemon's normal-profile reload.
+    if [ "$current_profile" != "$ORIGINAL" ] && stock_profile_ready "$current_profile"; then return 0; fi
+    sleep 1
+  done
+  return 1
 }
 mount_id() { awk '$5=="/data/vendor/thermal/config" {print $1}' /proc/self/mountinfo | tail -n 1; }
 mount_runtime() {
@@ -589,6 +667,11 @@ snapshot() (
   echo "cpu_mc=$hot"; echo "battery_dc=$bat"; echo "body_mc=$body"
   echo "freq0=$freq0"; echo "freq6=$freq6"; echo "max0=$max0"; echo "max6=$max6"
   echo "freq3=$freq3"; echo "max3=$max3"; echo "scene=$scene"; echo "balance=$balance"
+  if global_control; then
+    echo 'global_control=1'
+    if [ "$(hash_file "$ACTIVE")" = "$trial_hash" ]; then echo 'control_profile=normal_curve'
+    else echo 'control_profile=firmware_scene'; fi
+  fi
   if [ "$RUNTIME_MOUNT" = 1 ]; then
     echo "gpu_enabled=$gpu_enabled"; echo "gpu_cap_hz=$gpu_cap_hz"; echo "gpu_hz=$gpu_hz"; echo "gpu_max_hz=$gpu_max_hz"; echo "gpu_thermal_level=$gpu_thermal_level"
   fi
@@ -742,8 +825,8 @@ case "$command" in
       fi
       if [ "$state" = thermal_paused ]; then
         [ "$(getprop init.svc.mi_thermald)" = running ] && [ "$(getprop init.svc.vendor.thermal-hal)" = running ] || { restore THERMAL_SERVICE_STOPPED; exit; }
-        [ "$(hash_file "$OVERRIDE")" = "$ORIGINAL_CIPHER" ] || { restore CONFIG_CHANGED; exit; }
-        if temperature_resume_ready && [ "$(hash_file "$ACTIVE")" = "$ORIGINAL" ]; then
+        paused_override_valid || { restore CONFIG_CHANGED; exit; }
+        if temperature_resume_ready && stock_profile_ready "$(hash_file "$ACTIVE")"; then
           [ "$cool_ready_since" != 0 ] || cool_ready_since=$now
           if [ "$((now-cool_ready_since))" -ge 5 ]; then resume_after_cooling || { restore CONTROL_ERROR; exit; }; cool_ready_since=0; fi
         else cool_ready_since=0; fi
@@ -752,8 +835,20 @@ case "$command" in
       if [ "$((tick%5))" = 0 ]; then
         [ "$(getprop init.svc.mi_thermald)" = running ] && [ "$(getprop init.svc.vendor.thermal-hal)" = running ] || { restore THERMAL_SERVICE_STOPPED; exit; }
         active_hash=$(hash_file "$ACTIVE")
-        [ "$(hash_file "$OVERRIDE")" = "$trial_cipher_hash" ] || { restore CONFIG_CHANGED; exit; }
-        if [ "$active_hash" = "$trial_hash" ]; then
+        if global_control; then
+          global_override_valid "$(hash_file "$OVERRIDE")" || { restore CONFIG_CHANGED; exit; }
+          if [ "$active_hash" = "$ORIGINAL" ]; then
+            control_lock || { restore CONTROL_ERROR; exit; }
+            if [ ! -f "$D/stop.requested" ] && ! apply_current_profile; then
+              control_unlock
+              [ -f "$D/stop.requested" ] || restore ACTIVATION_FAILED
+              exit
+            fi
+            control_unlock
+          fi
+        elif [ "$(hash_file "$OVERRIDE")" != "$trial_cipher_hash" ]; then
+          restore CONFIG_CHANGED; exit
+        elif [ "$active_hash" = "$trial_hash" ]; then
           if [ "$state" = paused ]; then phase active; echo NONE > "$D/reason"; event "RESUMED scene=$scene balance=$balance"; fi
         elif [ "$duration" = 0 ]; then
           if [ "$state" != paused ]; then phase paused; echo SCENE_PAUSED > "$D/reason"; event "PAUSED scene=$scene balance=$balance hash=$active_hash"; fi
@@ -775,7 +870,7 @@ case "$DEVICE" in dada|hongkong) :;; *) error UNSUPPORTED_DEVICE;; esac
 [ "$(hash_file /odm/etc/thermal-normal.conf)" = "$ORIGINAL_CIPHER" ] || error FIRMWARE_CHANGED
 [ "$(hash_file "$D/original.bin")" = "$ORIGINAL_CIPHER" ] || error INVALID_BACKUP
 [ "$(hash_file "$D/trial.bin")" = "$trial_cipher_hash" ] || error INVALID_TRIAL
-[ "$(hash_file "$ACTIVE")" = "$ORIGINAL" ] || error ACTIVE_PROFILE_MISMATCH
+stock_profile_ready "$(hash_file "$ACTIVE")" || error ACTIVE_PROFILE_MISMATCH
 [ ! -e "$OVERRIDE" ] || error EXISTING_OVERRIDE
 [ "$(getprop init.svc.mi_thermald)" = running ] && [ "$(getprop init.svc.vendor.thermal-hal)" = running ] || error THERMAL_SERVICE_NOT_RUNNING
 if [ "$gpu_enabled" = 1 ]; then
@@ -818,6 +913,7 @@ fi
 [ ! -f "$D/ready" ] || [ "$3" = resume ] || error SESSION_ALREADY_USED
 rm -f "$D/ready" "$D/stop.requested" "$D/notice" "$D/resume.count" "$D/watch.pid" "$D/sentry.pid" "$D/watch.birth" "$D/sentry.birth" "$D/watch.beat" "$D/sentry.beat"
 rm -f "$D/stop.uptime"
+rm -f "$D/gpu.prior" "$D/gpu.prior.new"
 read -r initial_balance < "$TM/balance_mode"
 echo "initial_balance=$initial_balance" > "$D/runtime.env"
 if body_feedback && [ "$gpu_enabled" = 1 ]; then
@@ -857,10 +953,7 @@ if body_feedback && [ "$gpu_enabled" = 1 ]; then
   fi
 fi
 if body_feedback; then update_cooling initial || error BODY_CONTROL_FAILED; fi
-install "$D/trial.bin" || error INSTALL_FAILED
-loaded=0
-for tick in $(seq 1 6); do [ "$(hash_file "$ACTIVE")" = "$trial_hash" ] && { loaded=1; break; }; sleep 1; done
-[ "$loaded" = 1 ] || error VERIFY_FAILED
+apply_current_profile || error VERIFY_FAILED
 if ! body_feedback; then
   echo "$cap0" > "$P0/scaling_max_freq"
   echo "$cap6" > "$P6/scaling_max_freq"

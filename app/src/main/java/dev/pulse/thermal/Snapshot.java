@@ -15,11 +15,13 @@ public final class Snapshot {
     public boolean thermalPaused() { return s("state").equals("thermal_paused"); }
     public String resumeRule() { return (n("cpu_limit")>0?"CPU ≤"+n("cpu_resume")/1000+"°C · ":"")+"电池 ≤"+n("battery_resume")/10+"°C · 机身 <"+n("body_limit")/1000+"°C，稳定 5 秒后恢复"; }
     public boolean paused() { return s("state").equals("paused"); }
+    public boolean globalControl() { return s("global_control").equals("1"); }
+    public boolean firmwareScene() { return globalControl() && s("control_profile").equals("firmware_scene"); }
     public boolean bootPending() { return s("state").equals("boot_pending"); }
     public boolean bootResumed() { return s("state").equals("active") && !s("boot_parent").isEmpty(); }
     public boolean regulatesBody() { return s("body_mode").equals("regulate") || s("body_mode").equals("performance"); }
     public String bodyRule() {
-        return s("body_mode").equals("performance")?"机身 ≥"+n("body_limit")/1000+"°C 降频 / 低于上限全释放":
+        return s("body_mode").equals("performance")?"机身 ≥"+n("body_limit")/1000+"°C 降频 / 低于上限撤销降温限频":
             "机身 "+n("body_limit")/1000+"°C 降频 / "+n("body_resume")/1000+"°C 回升";
     }
     public boolean cooling() { return s("state").equals("active") && regulatesBody() && n("cooling_level")>0; }

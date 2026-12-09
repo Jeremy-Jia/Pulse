@@ -83,7 +83,7 @@ public final class ThermalService extends Service implements ThermalHub.Listener
         if(hub.statusKnown) postTransition(s);
         if(s.active()) {
             bootWaitUntil=0;
-            getSystemService(NotificationManager.class).notify(ID,notification((s.thermalPaused()?"降温等待 · ":s.paused()?"等待普通场景 · ":s.cooling()?"温度调节 "+s.n("cooling_percent")+"% · ":s.bootResumed()?"已开机恢复 · ":"")+"电池 "+s.temperature("battery_dc",10)+"  ·  机身 "+s.temperature("body_mc",1000)+"  ·  "+s.countdown()));
+            getSystemService(NotificationManager.class).notify(ID,notification((s.thermalPaused()?"降温等待 · ":s.paused()?"等待普通场景 · ":s.cooling()?"温度调节 "+s.n("cooling_percent")+"% · ":s.firmwareScene()?"全局调频 · ":s.bootResumed()?"已开机恢复 · ":"")+"电池 "+s.temperature("battery_dc",10)+"  ·  机身 "+s.temperature("body_mc",1000)+"  ·  "+s.countdown()));
         }
         else if(requested && hub.statusKnown && !hub.busy && (s.s("reason").equals("MANUAL") || SystemClock.elapsedRealtime()>=bootWaitUntil)) { stopForeground(STOP_FOREGROUND_REMOVE); stopSelf(); }
     }

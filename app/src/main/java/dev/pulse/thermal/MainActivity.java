@@ -336,7 +336,7 @@ public final class MainActivity extends Activity implements ThermalHub.Listener 
             "三组 CPU 曲线和独立 GPU 曲线\n"+(bootResumeAvailable()?"KernelSU 启动环境已检测":"重启继续能力将在连接 Root 时检查"):
             "两组 CPU 曲线")+"\n\n固件指纹与频率表匹配后才会应用策略。",12,MUTED); details.setLineSpacing(dp(this,6),1);
         LinearLayout recovery=card(body,20); label(recovery,"恢复与卸载",16,INK); gap(recovery,12);
-        TextView text=label(recovery,(policy.regulatesBody()?"机身达到温度上限只调低频率，低于上限即全释放；会话继续运行。\n\n独立温度保护触发时暂停并通知；启用自动恢复后，降温至所设条件会恢复性能策略。手动停止、时间到或守护异常会结束会话。":"手动停止、时间到、温度触线或守护异常，都会恢复原厂配置。")+"\n\n卸载前请先点“恢复原厂”。持续模式的开机继续也会一并关闭。",12,MUTED); text.setLineSpacing(dp(this,5),1);
+        TextView text=label(recovery,(policy.regulatesBody()?"切换应用时，全局温控继续管理 CPU / GPU 上限。机身达到调节线时降频，低于调节线后撤销降温限频。\n\n独立温度保护触发时暂停并通知；启用自动恢复后，降温至所设条件会恢复性能策略。手动停止、时间到或守护异常会结束会话。":"手动停止、时间到、温度触线或守护异常，都会恢复原厂配置。")+"\n\n卸载前请先点“恢复原厂”。持续模式的开机继续也会一并关闭。",12,MUTED); text.setLineSpacing(dp(this,5),1);
         TextView b=button("立即恢复原厂",BG,AMBER); gap(recovery,17); recovery.addView(b,new LinearLayout.LayoutParams(-1,dp(this,46))); b.setOnClickListener(v -> hub.stop());
         label(body,"Pulse "+dev.pulse.monitor.BuildConfig.VERSION_NAME+"  ·  无网络权限",11,MUTED); gap(body,10);
     }
@@ -367,7 +367,10 @@ public final class MainActivity extends Activity implements ThermalHub.Listener 
         restore.setEnabled(!hub.busy && (hub.connected||hub.engine.rootGranted)); restore.setText(s.bootPending()?"取消开机恢复":s.thermalPaused()?"停止策略":s.recoveryFailed()?"重试恢复":"恢复原厂");
         if(heroTitle!=null) {
             heroTitle.setText(!hub.statusKnown?"正在核对状态":s.unprotected()?"守护异常":s.restoring()?"正在恢复原厂":s.s("state").equals("starting")?"正在启动策略":s.thermalPaused()?"降温暂停":s.paused()?"策略已暂停":active?(s.cooling()?"温度调节中":s.s("mode").equals("fullmax")?"全频释放":s.s("mode").equals("custom")?"逐档自定义":"阶梯增强 +"+s.n("boost_percent")+"%"):s.recoveryFailed()?"恢复待确认":"原厂温控");
-            heroSub.setText(!hub.statusKnown?"正在读取实时进程与心跳；上次状态暂不作为运行依据":s.unprotected()||s.recoveryFailed()?s.reason():s.thermalPaused()?s.reason()+"\n"+s.resumeRule():s.paused()?s.reason():active?(s.regulatesBody()?s.bodyRule()+(s.cooling()?"\n上限档位 "+s.n("cooling_percent")+"% · 会话持续":" · 会话持续")+"\n双守护在线 · 心跳正常":"频率曲线已放开 · 达到停止条件自动恢复"):s.s("state").equals("restored")?s.reason():"按需放开频率，让每次测试都有据可查。");
+            heroSub.setText(!hub.statusKnown?"正在读取实时进程与心跳；上次状态暂不作为运行依据":s.unprotected()||s.recoveryFailed()?s.reason():s.thermalPaused()?s.reason()+"\n"+s.resumeRule():s.paused()?s.reason():active?(s.regulatesBody()?s.bodyRule()+(s.cooling()?"\n上限档位 "+s.n("cooling_percent")+"%":"")+"\n双守护在线 · 心跳正常":"频率曲线已放开 · 达到停止条件自动恢复"):s.s("state").equals("restored")?s.reason():"按需放开频率，让每次测试都有据可查。");
+            if(active && !s.thermalPaused() && !s.paused() && s.globalControl()) {
+                heroSub.append(s.firmwareScene() ? "\n全局调频 · 系统场景 "+s.s("scene")+" 的保护已生效" : "\n全局调频 · 已应用所选频率曲线");
+            }
             if(hub.statusKnown && s.bootPending()) { heroTitle.setText("等待开机恢复"); heroSub.setText(s.reason()); }
             else if(hub.statusKnown && s.bootResumed()) heroSub.append("\n本次开机已恢复");
             countdown.setText(hub.statusKnown?s.countdown():"核对中");
@@ -375,7 +378,7 @@ public final class MainActivity extends Activity implements ThermalHub.Listener 
             tempBattery.setText(s.temperature("battery_dc",10)); tempBody.setText(s.temperature("body_mc",1000)); tempCpu.setText(s.temperature("cpu_mc",1000));
             chart.add(s); message.setText(hub.message);
             if(gpuStatus!=null) {
-                String scope=!hub.statusKnown||s.unprotected()||s.recoveryFailed()||s.restoring()?"GPU 策略状态待确认":active && !s.paused() && !s.thermalPaused() && s.n("gpu_enabled")==1?"曲线已放开 · 设置 "+s.n("gpu_cap_hz")/1000000+" MHz":"GPU 原厂曲线";
+                String scope=!hub.statusKnown||s.unprotected()||s.recoveryFailed()||s.restoring()?"GPU 策略状态待确认":active && !s.paused() && !s.thermalPaused() && s.n("gpu_enabled")==1?(s.firmwareScene()?"全局频率上限 · 设置 ":"曲线已放开 · 设置 ")+s.n("gpu_cap_hz")/1000000+" MHz":"GPU 原厂曲线";
                 gpuStatus.setText(scope+(s.cooling() && s.n("gpu_enabled")==1?" · 温度调节 "+s.n("cooling_percent")+"%":"")+"\n当前 "+(s.n("gpu_hz")>0?s.n("gpu_hz")/1000000+" MHz":"—")+"  ·  实际上限 "+(s.n("gpu_max_hz")>0?s.n("gpu_max_hz")/1000000+" MHz":"—"));
             }
         }

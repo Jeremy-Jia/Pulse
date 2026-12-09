@@ -29,7 +29,7 @@ final class ThermalHub {
     void connect() {
         if(busy) return; busy=true; message="正在请求 Root 并验证固件…"; emit();
         worker.execute(() -> { try { engine.connect(); connected=true; snapshot=engine.status(); statusKnown=true; message=engine.profile.name+" · 当前固件适配通过"; }
-            catch(Exception e) { connected=false; statusKnown=false; message=e.getMessage(); } finally { busy=false; emit(); } });
+            catch(Exception e) { connected=false; statusKnown=false; message=e.getMessage(); Log.w("PulseThermal","connect failed",e); } finally { busy=false; emit(); } });
     }
     void apply(Policy p) { apply(p,false); }
     void apply(Policy p,boolean fromShortcut) {

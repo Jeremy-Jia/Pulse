@@ -9,8 +9,9 @@ TESTS = r'''
 set -e
 T=$(mktemp -d "${PULSE_TEST_TMP:-/tmp}/pulse-control.XXXXXX")
 trap 'rm -rf "$T"' EXIT
-D=$T/session; GPU=$T/gpu; P0=$T/p0; P3=$T/p3; P6=$T/p6
-mkdir -p "$D" "$GPU" "$P0" "$P3" "$P6"
+D=$T/session; GPU=$T/gpu; P0=$T/p0; P3=$T/p3; P6=$T/p6; TM=$T/tm
+mkdir -p "$D" "$GPU" "$P0" "$P3" "$P6" "$TM"
+echo 710 > "$TM/sconfig"
 GROUPS='0 3 6'; body_mode=regulate; body_limit=52000; body_resume=49000
 cap0=1000000; cap3=1000000; cap6=1000000; gpu_enabled=1; gpu_cap_hz=1450000000; initial_gpu_user_level=0
 for node in "$P0" "$P3" "$P6"; do
@@ -71,6 +72,11 @@ phase paused; now=531; update_cooling; load_cooling
 assert_eq "$cooling_level" 0 pause_release
 assert_eq "$(cat "$GPU/max_pwrlevel")" 0 pause_gpu_release
 phase active
+# Global control enforces the selected GPU user ceiling before cooling starts.
+gpu_cap_hz=843000000; now=539; body=48000; update_cooling initial
+assert_eq "$(cat "$GPU/max_pwrlevel")" 8 global_gpu_cap_below_body_limit
+release_gpu_vote
+gpu_cap_hz=1450000000
 # Existing user cap must never be raised; cold return reinstates that cap.
 initial_gpu_user_level=13; echo 13 > "$GPU/max_pwrlevel"; rm -f "$D/gpu.votes"
 step 52000 540 1
@@ -81,10 +87,16 @@ initial_gpu_user_level=0; echo 0 > "$GPU/max_pwrlevel"; rm -f "$D/gpu.votes"
 # Crash after sysfs write but before state save: write-ahead set still restores.
 next_level=4; write_cooling_votes; release_gpu_vote
 assert_eq "$(cat "$GPU/max_pwrlevel")" 0 crash_recovery
-# A foreign user vote is neither overwritten on recovery nor accepted for control.
+# A stricter scene cap is left in place. Pulse can still lower it for cooling.
 echo 17 > "$GPU/max_pwrlevel"; release_gpu_vote
 assert_eq "$(cat "$GPU/max_pwrlevel")" 17 foreign_vote_preserved
-if write_cooling_votes; then echo 'FAIL accepted foreign GPU vote'; exit 1; fi
+next_level=0; write_cooling_votes
+assert_eq "$(cat "$GPU/max_pwrlevel")" 17 foreign_scene_cap_has_priority
+next_level=4; write_cooling_votes
+assert_eq "$(cat "$GPU/max_pwrlevel")" 21 global_cooling_can_tighten_scene_cap
+release_gpu_vote
+assert_eq "$(cat "$GPU/max_pwrlevel")" 17 global_cooling_releases_to_scene_cap
+rm -f "$D/gpu.prior"
 # GPU-off policy touches only CPU.
 gpu_enabled=0; next_level=2; write_cooling_votes
 assert_eq "$(cat "$GPU/max_pwrlevel")" 17 gpu_off_preserved
@@ -120,10 +132,12 @@ hot=75000; bat=421; if temperature_resume_ready; then echo 'FAIL early battery r
 bat=420; body=52000; if temperature_resume_ready; then echo 'FAIL early body resume'; exit 1; fi
 body=51999
 # Exercise actual pause/resume/ownership functions with fake vendor I/O.
-ACTIVE=$T/active; OVERRIDE=$T/override; TM=$T/tm; mkdir -p "$TM"; echo 0 > "$TM/sconfig"
+ACTIVE=$T/active; OVERRIDE=$T/override; echo 0 > "$TM/sconfig"
 ORIGINAL=original; ORIGINAL_CIPHER=original; BINARY=binary; trial_hash=trial; trial_cipher_hash=trial
+echo test-mount > "$D/mount.id"
+mount_id() { echo test-mount; }
 printf original > "$D/original.bin"; printf trial > "$D/trial.bin"; cp "$D/trial.bin" "$OVERRIDE"; cp "$D/trial.bin" "$ACTIVE"
-hash_file() { case "$1" in /vendor/bin/mi_thermald) echo binary;; /odm/etc/thermal-normal.conf) echo original;; *) cat "$1";; esac; }
+hash_file() { case "$1" in /vendor/bin/mi_thermald) echo binary;; /odm/etc/thermal-normal.conf) echo original;; *) [ ! -f "$1" ] || cat "$1";; esac; }
 install() { cp "$1" "$OVERRIDE" && cp "$1" "$ACTIVE"; }
 emit_notice() { echo "$1" >> "$D/notices.test"; }
 upnow() { now=$((now+1)); }
@@ -134,13 +148,20 @@ assert_eq "$(cat "$ACTIVE")" original protection_profile
 assert_eq "$(cat "$D/notices.test")" PAUSED pause_notice
 hot=75001; resume_after_cooling
 assert_eq "$(cat "$D/phase")" thermal_paused no_early_resume
-hot=75000; printf game > "$ACTIVE"; resume_after_cooling
-assert_eq "$(cat "$D/phase")" thermal_paused no_foreign_scene_resume
-cp "$D/original.bin" "$ACTIVE"; resume_after_cooling
+hot=75000; echo 710 > "$TM/sconfig"; printf game > "$ACTIVE"; resume_after_cooling
 assert_eq "$(cat "$D/phase")" active automatic_resume
-assert_eq "$(cat "$ACTIVE")" trial original_selected_curve_restored
+assert_eq "$(cat "$ACTIVE")" game firmware_scene_preserved
+assert_eq "$(cat "$OVERRIDE")" original ordinary_override_stays_stock
 assert_eq "$(cat "$D/resume.count")" 1 single_resume
 assert_eq "$(tail -1 "$D/notices.test")" RESUMED resume_notice
+rm -f "$OVERRIDE"
+apply_current_profile
+assert_eq "$(cat "$ACTIVE")" game no_ordinary_curve_written_for_firmware_scene
+if [ -e "$OVERRIDE" ]; then echo 'FAIL override installed in firmware scene'; exit 1; fi
+global_override_valid ""
+if global_override_valid foreign; then echo 'FAIL accepted foreign override'; exit 1; fi
+echo 0 > "$TM/sconfig"; cp "$D/original.bin" "$ACTIVE"; apply_current_profile
+assert_eq "$(cat "$ACTIVE")" trial selected_curve_reapplies_in_verified_ordinary_scene
 pause_for_temperature BATTERY_LIMIT
 echo MANUAL > "$D/stop.requested"; resume_after_cooling
 assert_eq "$(cat "$D/phase")" thermal_paused manual_stop_prevents_resume

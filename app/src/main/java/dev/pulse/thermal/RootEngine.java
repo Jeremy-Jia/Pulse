@@ -80,7 +80,10 @@ public final class RootEngine {
             "case \"$state\" in active|paused|thermal_paused|thermal_pausing|starting|restoring|recovery_failed) " +
             retireLegacyBoot+
             "resume=0; case \"$state\" in active|paused) grep -qx duration=0 $d/policy.env && resume=1;; esac; " +
-            "/system/bin/sh "+RUNNER+" restore \"$id\" CONTROLLER_UPDATE || exit 1; " +
+            // Old runners can block while checking an exiting guard after
+            // they have already verified and committed factory restoration.
+            "/system/bin/timeout -k 2 20 /system/bin/sh "+RUNNER+" restore \"$id\" CONTROLLER_UPDATE || " +
+            "{ [ \"$(cat $d/phase)\" = restored ] && [ \"$(cat $d/reason)\" = CONTROLLER_UPDATE ]; } || exit 1; " +
             "if [ \"$resume\" = 1 ]; then n="+BASE+"/sessions/"+migrationId+"; mkdir $n && cp $d/policy.env $d/original.bin $d/trial.bin $n/ || exit 1; echo MIGRATE; fi;; esac; fi");
         root("mkdir -p "+BASE+"/sessions && chmod 700 "+BASE+" "+BASE+"/sessions; " +
             "if [ -f "+q(BASE+"/current")+" ]; then id=$(cat "+q(BASE+"/current")+"); state=$(cat "+BASE+"/sessions/$id/phase 2>/dev/null); " +
